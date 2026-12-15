@@ -2,6 +2,12 @@
 
 Developer and agent guide for `alloy-sync`, a Rust 2024 desktop app built with Rune for uploading local MP4 recordings to a self-hosted Alloy server as private drafts.
 
+## Branch Names and Commit Messages
+
+- Name branches `<type>/<short-kebab-case-description>`, for example `feat/ci-win-package` or `fix/tray-icon`.
+- Use Conventional Commits with a lowercase type, an optional scope, and a short imperative summary. Examples include `feat(windows): build and test the installer in CI` and `docs: explain draft uploads`.
+- Separate the subject from the body with a blank line. Use the body when the reason for the change or its consequences need more context.
+
 ## Non-Negotiable Invariants
 
 - `#![forbid(unsafe_code)]` is enforced at crate root ([src/main.rs](src/main.rs)).
