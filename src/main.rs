@@ -410,6 +410,7 @@ fn sample_files(s: &mut State) {
 }
 
 fn main() {
+    rune::set_app_id(ID);
     let headless = std::env::args()
         .skip(1)
         .any(|s| s.starts_with("--") && s != "--tray");

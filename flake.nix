@@ -1,5 +1,5 @@
 {
-  description = "Alloy Sync desktop development environment";
+  description = "Alloy Sync desktop app";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -19,8 +19,65 @@
         vulkan-loader
         wayland
       ];
+      manifest = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package;
+      appId = "app.alloy.Sync";
+      package = pkgs.rustPlatform.buildRustPackage {
+        pname = manifest.name;
+        inherit (manifest) version;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ];
+        };
+
+        cargoLock = {
+          lockFile = ./Cargo.lock;
+          # All Rune workspace crates share one checkout.
+          outputHashes."rune-0.0.1" = "sha256-as1tp5rP6fF/1/hfURvet5p0DkpsZIzNBiiHv3FmAJ8=";
+        };
+
+        nativeBuildInputs = with pkgs; [
+          pkg-config
+          makeWrapper
+          copyDesktopItems
+        ];
+        buildInputs = libraries;
+        nativeCheckInputs = [ pkgs.ffmpeg-headless ];
+
+        desktopItems = [
+          (pkgs.makeDesktopItem {
+            name = appId;
+            desktopName = "Alloy Sync";
+            comment = "Upload local recordings to Alloy as private drafts";
+            exec = "alloy-sync";
+            icon = appId;
+            categories = [ "AudioVideo" "Video" ];
+            actions.Tray = {
+              name = "Start in Tray";
+              exec = "alloy-sync --tray";
+            };
+          })
+        ];
+
+        postInstall = ''
+          install -Dm644 assets/logo.svg "$out/share/icons/hicolor/scalable/apps/${appId}.svg"
+          wrapProgram "$out/bin/alloy-sync" \
+            --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath libraries}" \
+            --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.xdg-utils ]}"
+        '';
+
+        meta = {
+          mainProgram = manifest.name;
+          platforms = [ system ];
+          description = "Upload local recordings to Alloy as private drafts";
+        };
+      };
     in
     {
+      packages.${system} = {
+        default = package;
+        alloy-sync = package;
+      };
+
       devShells.${system}.default = pkgs.mkShell {
         packages = with pkgs; [
           cargo

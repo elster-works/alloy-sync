@@ -10,22 +10,18 @@ Alloy Sync has no publishing action. Private clips are visible only to the owner
   - *Upgrading from an earlier build:* reconnect once, resume sync, and revoke the previous full-access Alloy Sync session in Alloy's security settings. Reconnecting to the same server and account preserves your folder choices and history.
 - **x86_64 Linux with Nix** (via `flake.nix`).
 - **Desktop services:** a StatusNotifierItem host (tray), an XDG portal (folder selection), a web browser (sign-in), and an unlocked Secret Service keyring.
-- **FFmpeg** (included in the Nix shell) for local thumbnails and upload previews. Without it, Sync falls back to a generic icon.
+- **FFmpeg** (included in the Nix package and development shell) for local thumbnails and upload previews. Without it, Sync falls back to a generic icon.
 
 ## Running
 
-Enter the Nix shell and launch the app:
+From the repository root, run the packaged app or start it directly in the tray:
 
 ```sh
-nix develop
-cargo run --locked -j 1
+nix run .
+nix run . -- --tray
 ```
 
-Start directly in the background tray:
-
-```sh
-cargo run --locked -j 1 -- --tray
-```
+Build with `nix build` and launch `./result/bin/alloy-sync`, or install with `nix profile add .#alloy-sync`. The package includes an **Alloy Sync** desktop launcher with a **Start in Tray** action.
 
 ### Tray & Appearance
 
@@ -67,6 +63,20 @@ cargo run --locked -j 1 -- --tray
 - **Local state:** Folder settings, clip IDs, multipart checkpoints, and cached metadata are stored in `library.json` inside the local app data directory.
 
 ## Development
+
+To run a debug build:
+
+```sh
+nix develop
+cargo run --locked -j 1
+```
+
+With direnv hooked into Nushell, you can load the development shell automatically on entering the repository:
+
+```nu
+"use flake ." | save .envrc
+direnv allow
+```
 
 See [AGENTS.md](AGENTS.md) for architecture notes, verification commands, integration tests, and headless Rune scene debugging.
 
