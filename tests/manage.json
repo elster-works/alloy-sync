@@ -1,0 +1,10 @@
+{
+  "events": [
+    {"t": 0.05, "type": "tap", "key": "pause-0", "hold": 0.04},
+    {"t": 0.20, "type": "tap", "key": "pause-0", "hold": 0.04},
+    {"t": 0.35, "type": "tap", "key": "remove-0", "hold": 0.04},
+    {"t": 0.50, "type": "tap", "key": "keep", "hold": 0.04},
+    {"t": 0.65, "type": "tap", "key": "remove-0", "hold": 0.04},
+    {"t": 0.80, "type": "tap", "key": "confirm-remove", "hold": 0.04}
+  ]
+}

@@ -1,0 +1,33 @@
+[package]
+name = "alloy-sync"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["devtools","dbus","cpu-boot","embedded-fonts","jpeg","png","svg","x11","wayland-csd-frame","wayland-csd-title","json","native-file-dialog"] }
+anyhow = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+base64 = "0.22"
+sha2 = "0.10"
+webbrowser = "1"
+tiny_http = "0.12"
+time = {version="0.3",features=["parsing"]}
+serde = {version="1", features=["derive"]}
+serde_json = "1"
+directories = "6"
+reqwest = {version="0.12",default-features=false,features=["blocking","json","rustls-tls-native-roots"]}
+uuid = {version="1", features=["v4"]}
+keyring = {version="3",features=["sync-secret-service","crypto-rust","apple-native","windows-native"]}
+tempfile = "3"
+fs2 = "0.4"
+rfd = "0.17"
+[profile.dev]
+debug = 0
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[patch.crates-io]
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971" }

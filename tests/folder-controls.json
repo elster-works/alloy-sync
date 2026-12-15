@@ -1,0 +1,10 @@
+{
+  "events": [
+    {"t": 0.05, "type": "tap", "key": "toggle-1", "hold": 0.04},
+    {"t": 0.20, "type": "tap", "key": "game-2", "hold": 0.04},
+    {"t": 0.35, "type": "tap", "key": "query", "hold": 0.04},
+    {"t": 0.50, "type": "tap", "key": "back", "hold": 0.04},
+    {"t": 0.65, "type": "tap", "key": "control", "hold": 0.04},
+    {"t": 0.80, "type": "tap", "key": "recent", "hold": 0.04}
+  ]
+}

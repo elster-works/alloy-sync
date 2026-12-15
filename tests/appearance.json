@@ -1,0 +1,7 @@
+{
+  "events": [
+    {"t": 0.05, "type": "tap", "key": "theme-dark", "hold": 0.04},
+    {"t": 0.20, "type": "tap", "key": "theme-light", "hold": 0.04},
+    {"t": 0.35, "type": "tap", "key": "theme-system", "hold": 0.04}
+  ]
+}
