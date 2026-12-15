@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod api;
 mod files;
 mod games;
@@ -416,6 +417,11 @@ fn main() {
         .any(|s| s.starts_with("--") && s != "--tray");
     if !headless && !rune::single_instance(ID) {
         return;
+    }
+    if !headless
+        && let Err(error) = rune::set_app_icon(include_bytes!("../assets/icon.png").as_slice())
+    {
+        eprintln!("Cannot load app icon: {error}");
     }
     let appearance = if headless {
         ColorScheme::System

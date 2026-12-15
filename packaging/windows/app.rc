@@ -1,0 +1,26 @@
+1 ICON "assets/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUM
+PRODUCTVERSION APP_VERSION_NUM
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Alloy"
+            VALUE "FileDescription", "Alloy Sync"
+            VALUE "FileVersion", APP_VERSION
+            VALUE "InternalName", "alloy-sync"
+            VALUE "OriginalFilename", "alloy-sync.exe"
+            VALUE "ProductName", "Alloy Sync"
+            VALUE "ProductVersion", APP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

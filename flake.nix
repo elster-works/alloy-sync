@@ -59,7 +59,7 @@
         ];
 
         postInstall = ''
-          install -Dm644 assets/logo.svg "$out/share/icons/hicolor/scalable/apps/${appId}.svg"
+          install -Dm644 assets/icon.png "$out/share/icons/hicolor/512x512/apps/${appId}.png"
           wrapProgram "$out/bin/alloy-sync" \
             --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath libraries}" \
             --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.xdg-utils ]}"

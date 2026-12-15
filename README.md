@@ -8,11 +8,19 @@ Alloy Sync has no publishing action. Private clips are visible only to the owner
 
 - **Alloy server** with [draft-only device access and resumable uploads](https://github.com/zekurio/alloy/pull/535).
   - *Upgrading from an earlier build:* reconnect once, resume sync, and revoke the previous full-access Alloy Sync session in Alloy's security settings. Reconnecting to the same server and account preserves your folder choices and history.
-- **x86_64 Linux with Nix** (via `flake.nix`).
-- **Desktop services:** a StatusNotifierItem host (tray), an XDG portal (folder selection), a web browser (sign-in), and an unlocked Secret Service keyring.
-- **FFmpeg** (included in the Nix package and development shell) for local thumbnails and upload previews. Without it, Sync falls back to a generic icon.
+- **Windows x64** or **x86_64 Linux with Nix**, and a web browser for sign-in.
+- **Linux desktop services** include a StatusNotifierItem host (tray), an XDG portal (folder selection), and an unlocked Secret Service keyring. Windows uses Credential Manager.
+- **FFmpeg** is included in the Windows installer, Nix package, and development shell for local thumbnails and upload previews.
 
 ## Running
+
+### Windows
+
+Download the `alloy-sync-windows-x64` artifact from a successful [Windows installer run](https://github.com/zekurio/alloy-sync/actions/workflows/windows-installer.yml) on `main`. Extract the ZIP and run `Alloy-Sync-<version>-x64-setup.exe`. The installer is unsigned and installs for the current user without administrator access.
+
+Open **Alloy Sync** from Start. Quit from the tray before upgrading or uninstalling. Removing the app from Windows Settings keeps your recordings, sync history, and preferences. Sign out first to remove the saved credentials.
+
+### Linux
 
 From the repository root, run the packaged app or start it directly in the tray:
 
@@ -22,6 +30,8 @@ nix run . -- --tray
 ```
 
 Build with `nix build` and launch `./result/bin/alloy-sync`, or install with `nix profile add .#alloy-sync`. The package includes an **Alloy Sync** desktop launcher with a **Start in Tray** action.
+
+Some Wayland panels look up the name and icon using `app.alloy.Sync.desktop`. Running `cargo run` or `nix run .` alone leaves that entry outside the desktop search path. Installing the package makes it available to the panel, including for debug windows.
 
 ### Tray & Appearance
 
@@ -64,6 +74,18 @@ Build with `nix build` and launch `./result/bin/alloy-sync`, or install with `ni
 
 ## Development
 
+### Windows installer
+
+Use PowerShell 7.3 or later with stable x64 MSVC Rust, Visual Studio C++ Build Tools, the Windows SDK, and NSIS 3 installed in its default location. From the repository root, run
+
+```powershell
+./packaging/windows/build.ps1
+```
+
+The script verifies the pinned FFmpeg archive, runs release tests, embeds the icon and Cargo version, and writes the installer under `target/`. CI also tests silent installation and removal. Pull requests, pushes to `main`, `v*` tags, and manual runs produce artifacts retained for 14 days.
+
+### Linux
+
 To run a debug build:
 
 ```sh
@@ -82,4 +104,4 @@ See [AGENTS.md](AGENTS.md) for architecture notes, verification commands, integr
 
 ---
 
-The logo and tray artwork come from Alloy's public assets.
+The logo and tray artwork come from Alloy. The app icons come from Alloy Desktop. The Windows package includes [FFmpeg 8.1.2 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) with its license and build notes.

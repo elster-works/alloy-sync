@@ -53,7 +53,14 @@ pub fn preview(path: &Path) -> Option<Vec<u8>> {
         ["-skip_frame", "nokey", "-ss", "0"],
         ["-skip_frame", "default", "-ss", "1"],
     ] {
-        let out = Command::new("ffmpeg")
+        let mut command = Command::new("ffmpeg");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Keep background thumbnail extraction from opening a console.
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let out = command
             .args([
                 "-nostdin",
                 "-loglevel",
