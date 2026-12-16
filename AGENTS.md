@@ -40,8 +40,11 @@ Build conventions:
 
 | File | Responsibility |
 | --- | --- |
-| [src/main.rs](src/main.rs) | Entry point, `State`, appearance config persistence, tray wiring (`--tray`), debug `--scene` fixtures, and `rune::Runtime` UI tests. |
-| [src/ui.rs](src/ui.rs) | Full Rune UI: primary window, borderless compact tray popup, account/connect panel, folders, paginated file browser, game picker, recent clips, upload progress, inline SVG glyphs, OKLCH palette, Mona Sans font setup. |
+| [src/main.rs](src/main.rs) | Entry point, `State`, appearance persistence, font setup, and tray wiring (`--tray`). |
+| [src/ui.rs](src/ui.rs) | Main window, toolbar, and compact tray composition. Screen modules live in [src/ui/](src/ui/). |
+| [src/ui/primitives.rs](src/ui/primitives.rs) | Shared controls and layout helpers. [theme.rs](src/ui/theme.rs) defines the OKLCH palette and [icons.rs](src/ui/icons.rs) contains SVG glyphs. |
+| [src/ui/clips.rs](src/ui/clips.rs) | Shared clip titles, links, status, thumbnails, and re-upload controls. |
+| [src/scenes.rs](src/scenes.rs) and [src/ui_tests.rs](src/ui_tests.rs) | Debug scene fixtures and headless `rune::Runtime` interaction tests. |
 | [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, upload queue, generation-based command cancellation (`AtomicU64`), 60s failure backoff, and manual re-upload requests. |
 | [src/library.rs](src/library.rs) | Persistent `Library`, `Rule`, `Record`, `Stamp`, non-overlapping root validation, recursive `Scan::read` (skips dotfiles, symlinks, empty files; matches `.mp4` case-insensitively), and two-observation stability filter (`Scan::ready`). |
 | [src/api.rs](src/api.rs) | Blocking `reqwest` client (redirects disabled), origin validation (HTTPS required except loopback HTTP), PKCE loopback auth (`/auth/device/session`), system keyring storage, resumable multipart upload with SHA-256 `dedupKey` and preview upload, conditional `ETag` clip reads, game search/resolve, and `#[ignore]` Alloy integration test harnesses. |
@@ -87,7 +90,7 @@ nix flake check
 
 ## Visual Debugging with Rune Scenes
 
-Passing any `--*` flag other than `--tray` starts the binary in headless mode, bypassing single-instance locking, tray creation, worker startup, keyring access, and saved appearance. Debug builds register sample scenes in [src/main.rs](src/main.rs):
+Passing any `--*` flag other than `--tray` starts the binary in headless mode, bypassing single-instance locking, tray creation, worker startup, keyring access, and saved appearance. Debug builds register sample scenes from [src/scenes.rs](src/scenes.rs):
 
 ```sh
 cargo build --locked -j 1
