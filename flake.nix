@@ -26,7 +26,7 @@
         inherit (manifest) version;
         src = pkgs.lib.fileset.toSource {
           root = ./.;
-          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./assets ];
+          fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./LICENSE ./src ./assets ];
         };
 
         cargoLock = {
@@ -61,13 +61,15 @@
         postInstall = ''
           install -Dm644 assets/icon.png "$out/share/icons/hicolor/512x512/apps/${appId}.png"
           install -Dm644 -t "$out/share/licenses/${manifest.name}" \
-            assets/Alloy-LICENSE.txt assets/fonts/MonaSans-LICENSE.txt
+            LICENSE assets/fonts/MonaSans-LICENSE.txt
           wrapProgram "$out/bin/alloy-sync" \
             --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath libraries}" \
             --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.xdg-utils ]}"
         '';
 
         meta = {
+          homepage = manifest.repository;
+          license = pkgs.lib.licenses.mit;
           mainProgram = manifest.name;
           platforms = [ system ];
           description = "Sync private drafts and original recordings with Alloy";

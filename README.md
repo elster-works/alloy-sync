@@ -131,6 +131,8 @@ direnv allow
 
 See [AGENTS.md](AGENTS.md) for architecture notes, verification commands, integration tests, and headless Rune scene debugging.
 
----
+## License
 
-The logo and tray artwork come from Alloy. The app icons come from Alloy Desktop. Both use the [MIT license for the artwork](assets/Alloy-LICENSE.txt). [Mona Sans](assets/fonts/MonaSans-LICENSE.txt) uses the SIL Open Font License. The Windows package includes [FFmpeg 8.1.2 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) with its license and build notes.
+Alloy Sync is available under the [MIT License](LICENSE). The same license covers the logo and tray artwork from Alloy and the app icons from Alloy Desktop.
+
+[Mona Sans](assets/fonts/MonaSans-LICENSE.txt) uses the SIL Open Font License. The Windows package includes [FFmpeg 8.1.2 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) with its license and build notes.

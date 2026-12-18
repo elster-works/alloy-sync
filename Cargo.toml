@@ -2,6 +2,8 @@
 name = "alloy-sync"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+repository = "https://github.com/elster-works/alloy-sync"
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["devtools","dbus","cpu-boot","embedded-fonts","jpeg","png","svg","x11","wayland-csd-frame","wayland-csd-title","json","native-file-dialog"] }
