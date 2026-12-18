@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod api;
+mod downloads;
 mod files;
 mod games;
 mod library;
@@ -29,6 +30,8 @@ enum Page {
     #[default]
     Folders,
     Recent,
+    TwoWay,
+    OnAlloy,
 }
 #[derive(Default)]
 struct State {
@@ -38,11 +41,18 @@ struct State {
     popup: Option<rune::WindowHandle>,
     lib: Library,
     connected: bool,
+    username: String,
+    storage: recent::Storage,
     folders: BTreeMap<PathBuf, usize>,
     files: files::Index,
     folder: Option<PathBuf>,
     file_page: usize,
     reuploads: BTreeSet<String>,
+    restores: BTreeSet<String>,
+    download_target: Option<PathBuf>,
+    on_alloy: Vec<api::Original>,
+    pending_downloads: usize,
+    restore_page: usize,
     previews: Option<files::Previews>,
     recent: Vec<recent::Recent>,
     monitor: Option<recent::Monitor>,
@@ -58,7 +68,7 @@ struct State {
     games: games::Picker,
     query: TextEdit,
     url: TextEdit,
-    busy: bool,
+    sign_in: Option<api::SignIn>,
     account_open: bool,
     login_error: Option<String>,
 }
@@ -83,6 +93,14 @@ fn saved_appearance() -> ColorScheme {
 }
 
 impl State {
+    fn can_reconnect(&self) -> bool {
+        !self.connected
+            && !self.lib.signed_in
+            && self.sign_in.is_none()
+            && !self.lib.instance.is_empty()
+            && !self.lib.account.is_empty()
+    }
+
     fn set_appearance(&mut self, scheme: ColorScheme, tx: &mut Tx) {
         self.appearance = scheme;
         tx.set_color_scheme(scheme);
@@ -115,7 +133,14 @@ impl State {
                     self.folders.retain(|dir, _| !dir.starts_with(&p));
                 }
                 Command::Running(on) => self.lib.running = on,
-                Command::Cancel => self.busy = false,
+                Command::Downloads(folder) => {
+                    self.lib.downloads = folder;
+                    self.lib.stop_if_empty();
+                    self.download_target = None;
+                    self.sign_in = None;
+                    self.navigate(Page::Folders);
+                }
+                Command::Cancel => self.sign_in = None,
                 Command::Link(p, g) => self.lib.rules.entry(p).or_default().game = g,
                 _ => {}
             }
@@ -126,11 +151,11 @@ impl State {
             .iter()
             .enumerate()
             .filter(move |(_, item)| {
-                !compact
-                    || !self
-                        .metadata
-                        .get(&item.remote.id)
-                        .is_some_and(|m| m.unavailable)
+                !self
+                    .metadata
+                    .get(&item.remote.id)
+                    .is_some_and(|m| m.unavailable)
+                    || (!compact && self.has_local_file(item))
             })
             .take(if compact {
                 recent::TRAY_LIMIT
@@ -148,7 +173,7 @@ impl State {
             return;
         }
         if let Some(monitor) = &self.monitor {
-            monitor.open(self.recent_rows(true).map(|(_, r)| &r.remote));
+            monitor.open(self.recent_rows(true).map(|(_, r)| r.remote.id.clone()));
         }
         let options = rune::WindowOptions::default()
             .borderless(true)
@@ -202,6 +227,8 @@ impl State {
     fn navigate(&mut self, page: Page) {
         self.account_open = false;
         self.removing = None;
+        self.download_target = None;
+        self.restore_page = 0;
         self.page = page;
         self.browse(None, 0);
         self.picker = None;

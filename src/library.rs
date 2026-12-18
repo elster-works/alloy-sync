@@ -28,12 +28,47 @@ pub struct Library {
     pub instance: String,
     pub account: String,
     pub signed_in: bool,
+    /// Two-way sync is opt-in. Older libraries stay upload-only.
+    #[serde(default)]
+    pub downloads: Option<PathBuf>,
+    /// Completed transfers in either direction and pending upload checkpoints.
+    /// Keep the original JSON key so existing devices keep their history.
     pub uploads: BTreeMap<PathBuf, Record>,
+    /// A recorder can reuse a path for a different clip. Remember the former
+    /// ID so an incremental or full listing can't recreate a removed original.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub retired: BTreeSet<String>,
     #[serde(default)]
     pub metadata: crate::recent::Cache,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct OriginalInfo {
+    pub title: String,
+    pub game_id: Option<String>,
+}
+
+impl From<&crate::recent::Clip> for OriginalInfo {
+    fn from(clip: &crate::recent::Clip) -> Self {
+        Self {
+            title: clip.title.clone(),
+            game_id: clip.game_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    /// Retain the listing date even after the metadata cache evicts this clip.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub posted_at: Option<time::OffsetDateTime>,
+    /// The download filename has a local collision-avoidance suffix. Preserve
+    /// the actual title and game for an explicit Re-upload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalInfo>,
     #[serde(default)]
     pub dedup_key: Option<String>,
     pub chunk: u64,
@@ -47,6 +82,8 @@ impl Record {
     pub fn fresh(stamp: Stamp) -> Self {
         Self {
             stamp,
+            posted_at: None,
+            original: None,
             id: uuid::Uuid::new_v4().to_string(),
             slug: None,
             synced: None,
@@ -88,7 +125,13 @@ fn read_roots<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<PathBuf
 }
 
 impl Library {
-    pub fn check_root(&self, root: &Path) -> Result<()> {
+    // Keep the server, account, folder rules and checkpoints for a later sign-in.
+    pub fn end_session(&mut self) {
+        self.signed_in = false;
+        self.running = false;
+    }
+
+    fn outside_roots(&self, root: &Path) -> Result<()> {
         ensure!(
             !self
                 .roots
@@ -97,6 +140,26 @@ impl Library {
             "This folder overlaps an existing recording folder"
         );
         Ok(())
+    }
+    pub fn check_root(&self, root: &Path) -> Result<()> {
+        self.outside_roots(root)?;
+        ensure!(
+            self.downloads
+                .as_ref()
+                .is_none_or(|dir| !root.starts_with(dir) && !dir.starts_with(root)),
+            "Choose a recording folder separate from Alloy downloads"
+        );
+        Ok(())
+    }
+
+    pub fn check_downloads(&self, dir: &Path) -> Result<()> {
+        ensure!(
+            dir.is_absolute() && dir.canonicalize().as_deref().ok() == Some(dir) && dir.is_dir(),
+            "The Alloy download folder is unavailable. Reconnect it or choose another folder."
+        );
+        self.outside_roots(dir).map_err(|_| {
+            anyhow::anyhow!("Choose a download folder separate from your recording folders")
+        })
     }
     pub fn add(&mut self, root: PathBuf) -> Result<()> {
         self.check_root(&root)?;
@@ -124,19 +187,64 @@ impl Library {
             self.stop_if_empty();
         }
     }
-    fn stop_if_empty(&mut self) {
-        if !self.rules.values().any(|r| r.enabled) {
+    pub fn stop_if_empty(&mut self) {
+        if !self.has_folders() {
             self.running = false;
         }
     }
+    pub fn has_folders(&self) -> bool {
+        self.downloads.is_some() || self.rules.values().any(|r| r.enabled)
+    }
     pub fn has_active_folder(&self) -> bool {
-        self.rules.keys().any(|dir| self.active(dir))
+        self.downloads.is_some() || self.rules.keys().any(|dir| self.active(dir))
     }
     pub fn active(&self, dir: &Path) -> bool {
-        self.rules.get(dir).is_some_and(|r| r.enabled)
+        !self
+            .downloads
+            .as_ref()
+            .is_some_and(|folder| dir.starts_with(folder))
+            && self.rules.get(dir).is_some_and(|r| r.enabled)
             && dir
                 .ancestors()
                 .any(|p| self.roots.contains(p) && !self.paused.contains(p))
+    }
+
+    pub fn track(&mut self, path: PathBuf, record: Record) {
+        if let Some(old) = self.uploads.get(&path)
+            && old.synced.is_some()
+            && old.id != record.id
+        {
+            self.retired.insert(old.id.clone());
+        }
+        self.uploads.insert(path, record);
+    }
+
+    pub fn update_clip_dates(
+        &mut self,
+        lookup: impl Fn(&str) -> Option<time::OffsetDateTime>,
+    ) -> bool {
+        let mut changed = false;
+        for record in self.uploads.values_mut().filter(|r| r.synced.is_some()) {
+            if let Some(date) = lookup(&record.id)
+                && record.posted_at != Some(date)
+            {
+                record.posted_at = Some(date);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn update_metadata(&mut self, cache: crate::recent::Cache) {
+        // The monitor sends whole snapshots. An unchanged entry can be
+        // older than a publication we just learned of via the owner list.
+        let previous = std::mem::take(&mut self.metadata);
+        self.update_clip_dates(|id| {
+            let date = cache.get(id)?.clip.as_ref()?.posted_at()?;
+            let before = previous.get(id).and_then(|m| m.clip.as_ref()?.posted_at());
+            (before != Some(date)).then_some(date)
+        });
+        self.metadata = cache;
     }
 
     pub fn finish(&mut self, path: PathBuf, mut record: Record, replaced: Option<&str>) {
@@ -149,10 +257,11 @@ impl Library {
             {
                 other.id.clone_from(&record.id);
                 other.slug.clone_from(&record.slug);
+                other.posted_at = record.posted_at;
             }
         }
         record.synced = Some(SystemTime::now());
-        self.uploads.insert(path, record);
+        self.track(path, record);
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -177,6 +286,32 @@ pub struct Scan {
     pub skipped: usize,
 }
 impl Scan {
+    // Only track files that Sync placed in the destination. An unrelated MP4
+    // in the same folder is neither an upload candidate nor a synced copy.
+    pub fn include_downloads(&mut self, lib: &Library) -> Result<()> {
+        let Some(dir) = &lib.downloads else {
+            return Ok(());
+        };
+        lib.check_downloads(dir)?;
+        for (path, record) in lib
+            .uploads
+            .range(dir.clone()..)
+            .take_while(|(path, _)| path.starts_with(dir))
+        {
+            if path.parent() == Some(dir)
+                && record.synced.is_some()
+                && stamp(path).ok() == Some(record.stamp)
+            {
+                self.clips.insert(path.clone(), record.stamp);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, path: &Path, record: &Record) -> bool {
+        record.synced.is_some() && self.clips.get(path) == Some(&record.stamp)
+    }
+
     pub fn merge(&mut self, mut other: Self) {
         self.folders.append(&mut other.folders);
         self.clips.append(&mut other.clips);
@@ -234,17 +369,22 @@ impl Scan {
         }
         Ok(scan)
     }
+    pub fn awaiting_upload<'a>(
+        &'a self,
+        lib: &'a Library,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a Stamp)> {
+        self.clips.iter().filter(|(p, s)| {
+            lib.active(p.parent().unwrap())
+                && !lib
+                    .uploads
+                    .get(*p)
+                    .is_some_and(|r| r.stamp == **s && r.synced.is_some())
+        })
+    }
+
     pub fn ready(&self, old: &Self, lib: &Library) -> Vec<PathBuf> {
-        self.clips
-            .iter()
-            .filter(|(p, s)| {
-                old.clips.get(*p) == Some(*s)
-                    && lib.active(p.parent().unwrap())
-                    && !lib
-                        .uploads
-                        .get(*p)
-                        .is_some_and(|r| r.stamp == **s && r.synced.is_some())
-            })
+        self.awaiting_upload(lib)
+            .filter(|(p, s)| old.clips.get(*p) == Some(*s))
             .map(|(p, _)| p.clone())
             .collect()
     }
@@ -252,6 +392,95 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destinations_and_recording_roots_never_overlap_in_either_direction() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().canonicalize()?;
+        let root = base.join("Recordings");
+        let downloads = base.join("Alloy");
+        fs::create_dir_all(root.join("Game"))?;
+        fs::create_dir_all(downloads.join("Game"))?;
+        let mut lib = Library::default();
+        lib.add(root.clone())?;
+        for dir in [base.clone(), root.clone(), root.join("Game")] {
+            assert!(lib.check_downloads(&dir).is_err());
+        }
+        assert!(lib.check_downloads(&downloads).is_ok());
+        lib.downloads = Some(downloads.clone());
+        lib.running = true;
+        lib.remove(&root);
+        assert!(lib.running && lib.has_active_folder());
+        for dir in [base.clone(), downloads.clone(), downloads.join("Game")] {
+            assert!(lib.add(dir).is_err());
+        }
+        let unrelated = downloads.join("Other.mp4");
+        fs::write(&unrelated, b"not a transfer")?;
+        let mut scan = Scan::default();
+        scan.include_downloads(&lib)?;
+        assert!(scan.clips.is_empty());
+        assert!(lib.check_downloads(&unrelated).is_err());
+        #[cfg(unix)]
+        {
+            let link = base.join("link");
+            std::os::unix::fs::symlink(&root, &link)?;
+            assert!(lib.check_downloads(&link).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reusing_a_path_does_not_make_its_previous_clip_new_again() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("library.json");
+        let path = tmp.path().join("Replay.mp4");
+        fs::write(&path, "first")?;
+        let mut lib = Library::default();
+        let first = Record::fresh(stamp(&path)?);
+        let first_id = first.id.clone();
+        lib.finish(path.clone(), first, None);
+        fs::write(&path, "second")?;
+        let second = Record::fresh(stamp(&path)?);
+        lib.track(path, second);
+        lib.save(&db)?;
+        let saved = Library::load(&db)?;
+        assert!(saved.retired.contains(&first_id));
+        assert_eq!(saved.uploads.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ending_a_session_keeps_folder_settings_and_upload_history_on_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("Clips");
+        let file = root.join("Replay.mp4");
+        fs::create_dir(&root)?;
+        fs::write(&file, b"recording")?;
+        let mut lib = Library {
+            instance: "https://alloy.example".into(),
+            account: "original-account".into(),
+            signed_in: true,
+            running: true,
+            ..Library::default()
+        };
+        lib.add(root.clone())?;
+        lib.toggle(root.clone());
+        let mut record = Record::fresh(stamp(&file)?);
+        record.synced = Some(SystemTime::now());
+        lib.uploads.insert(file.clone(), record.clone());
+
+        lib.end_session();
+        let path = tmp.path().join("library.json");
+        lib.save(&path)?;
+        let saved = Library::load(&path)?;
+        assert!(!saved.running && !saved.signed_in);
+        assert_eq!(saved.instance, lib.instance);
+        assert_eq!(saved.account, lib.account);
+        assert!(saved.roots.contains(&root) && saved.rules[&root].enabled);
+        assert!(saved.uploads.get(&file) == Some(&record));
+        Ok(())
+    }
+
     #[test]
     fn migrate_pause_and_remove_independent_roots() {
         let temp = tempfile::tempdir().unwrap();
@@ -269,9 +498,11 @@ mod tests {
         let mut legacy = serde_json::to_value(Library::default()).unwrap();
         legacy.as_object_mut().unwrap().remove("roots");
         legacy.as_object_mut().unwrap().remove("paused");
+        legacy.as_object_mut().unwrap().remove("downloads");
         legacy["root"] = serde_json::json!(a);
         fs::write(&path, legacy.to_string()).unwrap();
         let mut lib = Library::load(&path).unwrap();
+        assert!(lib.downloads.is_none() && lib.retired.is_empty());
         assert!(lib.roots.contains(&a));
         assert!(lib.add(dir.clone()).is_err());
         assert!(lib.add(base.clone()).is_err());
@@ -333,6 +564,8 @@ mod tests {
         lib.uploads.insert(
             p.clone(),
             Record {
+                posted_at: None,
+                original: None,
                 slug: None,
                 dedup_key: None,
                 chunk: 0,

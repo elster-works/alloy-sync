@@ -47,7 +47,7 @@
           (pkgs.makeDesktopItem {
             name = appId;
             desktopName = "Alloy Sync";
-            comment = "Upload local recordings to Alloy as private drafts";
+            comment = "Sync private drafts and original recordings with Alloy";
             exec = "alloy-sync";
             icon = appId;
             categories = [ "AudioVideo" "Video" ];
@@ -68,7 +68,7 @@
         meta = {
           mainProgram = manifest.name;
           platforms = [ system ];
-          description = "Upload local recordings to Alloy as private drafts";
+          description = "Sync private drafts and original recordings with Alloy";
         };
       };
     in

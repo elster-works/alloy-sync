@@ -52,6 +52,32 @@ impl State {
         &rows[start..(start + PAGE_SIZE).min(rows.len())]
     }
 
+    pub fn visible_originals(&self) -> &[crate::api::Original] {
+        let start = (self.restore_page * PAGE_SIZE).min(self.on_alloy.len());
+        &self.on_alloy[start..(start + PAGE_SIZE).min(self.on_alloy.len())]
+    }
+
+    pub fn show_restore_page(&mut self, page: usize) {
+        self.restore_page = page;
+        self.track_files();
+        self.refresh_page();
+    }
+
+    // Hide a second deletion as soon as the monitor confirms it, including
+    // for older clips outside Recent. A long transfer may be blocking a scan.
+    pub fn update_missing_copies(&mut self) {
+        let count = self.on_alloy.len();
+        self.on_alloy.retain(|source| {
+            !self
+                .metadata
+                .get(&source.id.to_string())
+                .is_some_and(|m| m.unavailable)
+        });
+        if self.on_alloy.len() != count {
+            self.track_files();
+        }
+    }
+
     pub fn browse(&mut self, folder: Option<PathBuf>, page: usize) {
         self.folder = folder;
         self.file_page = page;
@@ -65,10 +91,12 @@ impl State {
             monitor.open(
                 self.visible_files()
                     .iter()
-                    .filter_map(|file| file.remote.as_ref()),
+                    .filter_map(|file| Some(file.remote.as_ref()?.id.clone())),
             );
         } else if self.page == Page::Recent {
-            monitor.open(self.recent.iter().map(|r| &r.remote));
+            monitor.open(self.recent.iter().map(|r| r.remote.id.clone()));
+        } else if self.page == Page::OnAlloy {
+            monitor.open(self.visible_originals().iter().map(|r| r.id.to_string()));
         }
     }
 
@@ -92,6 +120,17 @@ impl State {
             .file_page
             .min(self.folder_files().len().saturating_sub(1) / PAGE_SIZE);
         let mut ids: Vec<_> = self.recent.iter().map(|r| r.remote.id.clone()).collect();
+        self.restore_page = self
+            .restore_page
+            .min(self.on_alloy.len().saturating_sub(1) / PAGE_SIZE);
+        if self.page == Page::OnAlloy {
+            for source in self.visible_originals() {
+                let id = source.id.to_string();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
         let mut wanted = BTreeMap::new();
         for file in self.visible_files() {
             if let Some(remote) = &file.remote
@@ -101,7 +140,7 @@ impl State {
             }
             wanted.insert(file.path.clone(), file.stamp);
         }
-        for item in &self.recent {
+        for item in self.recent.iter().filter(|item| self.has_local_file(item)) {
             wanted.entry(item.path.clone()).or_insert(item.stamp);
         }
         if let Some(monitor) = &mut self.monitor {
@@ -146,7 +185,7 @@ impl Previews {
                     {
                         continue;
                     }
-                    if let Some(bytes) = transfer::preview(&path) {
+                    if let Some(bytes) = transfer::thumbnail(&path) {
                         app.update(move |s, _| {
                             if let Some(cache) = &s.images
                                 && s.previews.as_ref().and_then(|p| p.wanted.get(&path))

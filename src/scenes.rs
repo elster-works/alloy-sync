@@ -4,6 +4,52 @@ use std::time::SystemTime;
 
 type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
+    ("two-way", |s| {
+        sample(s);
+        s.page = Page::TwoWay;
+        s.download_target = Some("/home/player/Videos/Alloy".into());
+    }),
+    ("two-way-error", |s| {
+        sample(s);
+        s.page = Page::TwoWay;
+        s.download_target = Some("/home/player/Videos/Alloy".into());
+        s.error = "Sign-in declined. Upload-only access is unchanged.".into();
+    }),
+    ("manage-two-way", |s| {
+        sample_downloads(s);
+        s.page = Page::TwoWay;
+    }),
+    ("downloads", sample_downloads),
+    ("light-downloads", |s| {
+        sample_downloads(s);
+        s.appearance = ColorScheme::Light;
+    }),
+    ("restore", |s| {
+        sample_downloads(s);
+        s.page = Page::Recent;
+    }),
+    ("on-alloy", |s| {
+        sample_downloads(s);
+        s.page = Page::OnAlloy;
+    }),
+    ("downloading", |s| {
+        sample_transfer(s, false, false);
+        s.lib.downloads = Some("/home/player/Videos/Alloy".into());
+        s.pending_downloads = 12;
+        s.progress.as_mut().unwrap().phase = transfer::Phase::Downloading(uuid::Uuid::from_u128(3));
+    }),
+    ("downloading-tray", |s| {
+        sample_downloads(s);
+        s.compact = true;
+        s.error = "A recording folder is unavailable. Check that the drive is connected.".into();
+        s.progress = Some(transfer::Progress {
+            path: "Overtime on Mirage.mp4".into(),
+            phase: transfer::Phase::Downloading(uuid::Uuid::from_u128(3)),
+            done: 9_750_000,
+            total: 10_000_000,
+            rate: 1_000_000.,
+        });
+    }),
     ("folders", sample),
     ("files", sample_files),
     ("recent", |s| sample_metadata(s, false)),
@@ -13,6 +59,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("upload-history", |s| {
         sample_transfer(s, true, false);
         s.recent.push(recent::Recent {
+            posted_at: None,
             synced: SystemTime::now() - std::time::Duration::from_secs(3000),
             path: "/home/player/Replay/CONTROL Resonant/CONTROL Resonant.mp4".into(),
             stamp: Stamp {
@@ -70,26 +117,88 @@ pub(super) const SCENES: &[Scene] = &[
         sample(s);
         s.lib.paused = s.lib.roots.clone();
     }),
+    ("error", |s| {
+        sample(s);
+        s.error = "Couldn’t check Alloy for clips. The server took too long to respond.".into();
+    }),
+    ("error-tray", |s| {
+        sample(s);
+        s.compact = true;
+        s.error = "Couldn’t check Alloy for clips. The server took too long to respond.".into();
+    }),
+    ("sign-in-error", |s| {
+        s.account_open = true;
+        s.url = TextEdit::new("https://clips.example.org");
+        s.login_error = Some("No Alloy server answered at that address.".into());
+    }),
     ("tray", |s| {
         sample(s);
         s.compact = true
     }),
     ("connect", |s| s.account_open = true),
+    ("reconnect", reconnect),
+    ("reconnect-two-way", |s| {
+        reconnect(s);
+        s.lib.downloads = Some("/home/player/Videos/Alloy".into());
+        s.account_open = true;
+    }),
+    ("reconnect-tray", |s| {
+        reconnect(s);
+        s.compact = true;
+    }),
     ("waiting", |s| {
         s.account_open = true;
-        s.busy = true;
+        s.sign_in = Some(api::SignIn::Approving);
         s.url = TextEdit::new("https://clips.example.org");
+    }),
+    ("waiting-tray", |s| {
+        sample(s);
+        s.compact = true;
+        s.sign_in = Some(api::SignIn::Approving);
     }),
     ("connected", |s| {
         sample(s);
         s.account_open = true;
     }),
+    ("quota", |s| {
+        sample(s);
+        s.account_open = true;
+        s.storage = recent::Storage::Usage(api::StorageUsage {
+            used_bytes: 49 << 30,
+            quota_bytes: Some(50 << 30),
+        });
+    }),
+    ("unlimited", |s| {
+        sample(s);
+        s.account_open = true;
+        s.storage = recent::Storage::Usage(api::StorageUsage {
+            used_bytes: 268 << 30,
+            quota_bytes: None,
+        });
+    }),
 ];
+
+pub(super) fn reconnect(s: &mut State) {
+    sample(s);
+    s.connected = false;
+    s.lib.end_session();
+    s.lib.account = "saved-account".into();
+    s.recent.clear();
+    s.username.clear();
+    s.storage = recent::Storage::default();
+    s.url = TextEdit::new(&s.lib.instance);
+}
 
 pub(super) fn sample(s: &mut State) {
     s.connected = true;
+    s.lib.signed_in = true;
     s.lib.running = true;
     s.lib.instance = "https://alloy.example".into();
+    s.username = "player".into();
+    s.storage = recent::Storage::Usage(api::StorageUsage {
+        used_bytes: 18 << 30,
+        quota_bytes: Some(50 << 30),
+    });
     let root = PathBuf::from("/home/player/Videos/ShadowPlay");
     s.lib.add(root.clone()).unwrap();
     for (name, count, on) in [
@@ -122,6 +231,7 @@ pub(super) fn sample(s: &mut State) {
     .enumerate()
     {
         s.recent.push(recent::Recent {
+            posted_at: None,
             synced: SystemTime::now() - std::time::Duration::from_secs((i as u64 + 1) * 360),
             path: root.join(name),
             stamp: Stamp {
@@ -134,6 +244,19 @@ pub(super) fn sample(s: &mut State) {
             },
         });
     }
+}
+
+pub(super) fn sample_downloads(s: &mut State) {
+    sample_files(s);
+    s.folder = None;
+    s.page = Page::Folders;
+    s.lib.downloads = Some("/home/player/Videos/Alloy".into());
+    s.on_alloy.push(api::Original {
+        id: uuid::Uuid::from_u128(3),
+        updated: time::OffsetDateTime::now_utc(),
+        size: 540_000_000,
+        clip: s.metadata["3"].clip.clone().unwrap(),
+    });
 }
 
 fn sample_transfer(s: &mut State, compact: bool, finished: bool) {
@@ -151,7 +274,7 @@ fn sample_transfer(s: &mut State, compact: bool, finished: bool) {
         size: 723_309_834,
         modified: SystemTime::now(),
     });
-    if let Some(frame) = transfer::preview(&path) {
+    if let Some(frame) = transfer::thumbnail(&path) {
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
         let image = cache.load(frame);
         image.wait().expect("Decode recording preview");
@@ -159,6 +282,7 @@ fn sample_transfer(s: &mut State, compact: bool, finished: bool) {
     }
     if finished {
         s.recent.push(recent::Recent {
+            posted_at: None,
             synced: SystemTime::now(),
             path,
             stamp,
@@ -204,6 +328,7 @@ pub(super) fn sample_metadata(s: &mut State, compact: bool) {
         let id = i.to_string();
         if i >= s.recent.len() {
             s.recent.push(recent::Recent {
+                posted_at: None,
                 synced: SystemTime::now(),
                 path: PathBuf::from(format!("/home/player/{game}/{title}.mp4")),
                 stamp: Stamp {
@@ -217,7 +342,9 @@ pub(super) fn sample_metadata(s: &mut State, compact: bool) {
             });
         }
         let clip = serde_json::from_value(serde_json::json!({
-            "title":title,"game":game,"status":status,"privacy":privacy,"failureReason":"Could not decode video"
+            "title":title,"game":game,"status":status,"privacy":privacy,"failureReason":"Could not decode video",
+            "createdAt":"2021-10-14T12:00:00Z",
+            "publishedAt": (i == 0).then_some("2022-03-31T12:00:00Z")
         })).unwrap();
         s.metadata.insert(
             id,
@@ -262,7 +389,7 @@ pub(super) fn sample_files(s: &mut State) {
         });
     }
     if let Some(file) = std::env::var_os("SYNC_PREVIEW_FILE")
-        && let Some(frame) = transfer::preview(&PathBuf::from(file))
+        && let Some(frame) = transfer::thumbnail(&PathBuf::from(file))
     {
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
         let image = cache.load(frame);

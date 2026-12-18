@@ -1,9 +1,33 @@
 use super::Palette;
 use super::icons::{CLIP, UPLOAD};
-use super::primitives::ButtonStyle;
+use super::primitives::{ButtonStyle, SLOT, txt};
 use crate::{Stamp, State, recent};
-use rune::{Color, El, el, icon};
+use rune::{Color, El, el, icon, row};
 use std::path::Path;
+use time::{OffsetDateTime, UtcOffset, macros::format_description};
+
+pub(super) fn clip_time(when: OffsetDateTime, now: OffsetDateTime, compact: bool) -> String {
+    let minutes = (now - when).whole_minutes();
+    let ago = if compact { "" } else { " ago" };
+    match minutes {
+        ..=0 => "Just now".into(),
+        1..60 => format!("{minutes}m{ago}"),
+        60..1440 => format!("{}h{ago}", minutes / 60),
+        1440..10080 => format!("{}d{ago}", minutes / 1440),
+        _ => {
+            // Use the offset on the clip's date, including daylight saving.
+            let local = UtcOffset::local_offset_at(when)
+                .ok()
+                .and_then(|offset| when.checked_to_offset(offset))
+                .unwrap_or(when);
+            local
+                .format(format_description!(
+                    "[month repr:short] [day padding:none], [year]"
+                ))
+                .unwrap_or_else(|_| local.date().to_string())
+        }
+    }
+}
 
 pub(super) fn clip_title(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -65,10 +89,26 @@ pub(super) fn clip_url(
 }
 
 impl Palette {
+    /// Let the game or failure reason truncate before the status and date.
+    pub(super) fn clip_detail(&self, title: &str, subtitle: &str) -> El {
+        let mut detail = row().min_w(0.).center_y();
+        let marks = ['™', '®', '©'];
+        if !subtitle.is_empty()
+            && !subtitle
+                .trim_end_matches(marks)
+                .eq_ignore_ascii_case(title.trim_end_matches(marks))
+        {
+            detail = detail
+                .child(txt(subtitle, 12., 400., self.muted).min_w(0.).truncate())
+                .child(txt(" · ", 12., 400., self.muted));
+        }
+        detail
+    }
+
     pub(super) fn clip_status(&self, meta: Option<&recent::Metadata>) -> (&'static str, Color) {
         let clip = meta.and_then(|m| m.clip.as_ref());
         match clip {
-            _ if meta.is_some_and(|m| m.unavailable) => ("Deleted", self.muted),
+            _ if meta.is_some_and(|m| m.unavailable) => ("Unavailable on Alloy", self.muted),
             Some(c) if c.status == recent::Status::Failed => (c.label(), self.danger),
             Some(c) if c.processing() => (c.label(), self.accent),
             Some(c) => (c.label(), self.muted),
@@ -96,7 +136,7 @@ impl Palette {
                 }
             },
         )
-        .w(134.)
+        .w(SLOT)
     }
 
     pub(super) fn thumbnail(

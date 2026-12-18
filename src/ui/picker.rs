@@ -1,5 +1,5 @@
-use super::icons::{ARROW, CLOSE, MINI, SERVER};
-use super::primitives::{ButtonStyle, flex, scroll_list, txt};
+use super::icons::{CLOSE, SEARCH, SERVER};
+use super::primitives::{ButtonStyle, PAGE_GAP, flex, scroll_list};
 use super::{Palette, name};
 use crate::{Command, Game, State, games};
 use rune::{El, Tx, col, row};
@@ -13,14 +13,28 @@ fn search_games(s: &mut State, _: &mut Tx) {
 
 impl Palette {
     pub(super) fn picker(&self, s: &State, p: &Path) -> El {
-        let mut c = col()
-            .key("picker")
-            .grow(1.)
-            .min_h(0.)
-            .gap(14.)
-            .child(txt(format!("Game for {}", name(p)), 18., 600., self.fg).single_line());
+        let mut c = col().key("picker").grow(1.).min_h(0.).gap(PAGE_GAP);
+        let mut header = self
+            .back_heading_to("back", format!("Game for {}", name(p)), |s, _| {
+                s.picker = None
+            })
+            .child(flex());
+        if !s.games.resolving && s.lib.rules.get(p).is_some_and(|r| r.game.is_some()) {
+            let path = p.to_owned();
+            header = header.child(self.button(
+                "unlink",
+                "Remove link",
+                ButtonStyle::Secondary,
+                &CLOSE,
+                move |s, _| {
+                    s.send(Command::Link(path.clone(), None));
+                    s.picker = None;
+                },
+            ));
+        }
+        c = c.child(header);
         if s.games.resolving {
-            return c.child(self.hint("Linking game…"));
+            return c.child(self.hint("Linking game…").px(12.));
         }
         if s.connected {
             c = c.child(
@@ -40,7 +54,7 @@ impl Palette {
                             "search",
                             "Search",
                             ButtonStyle::Primary,
-                            &ARROW,
+                            &SEARCH,
                             search_games,
                         )
                         .h(41.),
@@ -61,12 +75,12 @@ impl Palette {
             ))
         }
         if s.games.searching {
-            results = results.child(self.hint("Searching…"));
+            results = results.child(self.hint("Searching…").px(12.).py(8.));
         } else if let Some(message) = s.games.results.warning {
-            results = results.child(txt(message, 13., 400., self.warning));
+            results = results.child(self.notice("search-warning", message));
         } else if s.connected && !s.query.text.trim().is_empty() && s.games.results.hits.is_empty()
         {
-            results = results.child(self.hint("No matching games"));
+            results = results.child(self.hint("No matching games").px(12.).py(8.));
         }
         for (i, hit) in s
             .games
@@ -110,26 +124,6 @@ impl Palette {
                     .child(self.hint("Show more")),
             );
         }
-        let mut actions = row().gap(12.).child(self.button(
-            "back",
-            "Cancel",
-            ButtonStyle::Secondary,
-            &CLOSE,
-            |s, _| s.picker = None,
-        ));
-        if s.lib.rules.get(p).is_some_and(|r| r.game.is_some()) {
-            let path = p.to_owned();
-            actions = actions.child(self.button(
-                "unlink",
-                "Remove link",
-                ButtonStyle::Secondary,
-                &MINI,
-                move |s, _| {
-                    s.send(Command::Link(path.clone(), None));
-                    s.picker = None;
-                },
-            ));
-        }
-        c.child(results).child(actions)
+        c.child(results)
     }
 }

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Developer and agent guide for `alloy-sync`, a Rust 2024 desktop app built with Rune for uploading local MP4 recordings to a self-hosted Alloy server as private drafts.
+Developer and agent guide for `alloy-sync`, a Rust 2024 desktop app built with Rune for uploading private drafts and optionally downloading MP4 originals from a self-hosted Alloy server.
 
 ## Branch Names and Commit Messages
 
@@ -11,10 +11,10 @@ Developer and agent guide for `alloy-sync`, a Rust 2024 desktop app built with R
 ## Non-Negotiable Invariants
 
 - `#![forbid(unsafe_code)]` is enforced at crate root ([src/main.rs](src/main.rs)).
-- **Draft-only scope:** Only request `upload_draft` during PKCE device sign-in and reject full-access sessions. Never add publishing actions.
-- **Non-destructive local files:** Never delete, rename, or modify user recordings, and never mirror remote deletions locally.
+- **Scoped device access.** Upload-only sign-in requests exactly `clips:upload_draft`. Only an explicit opt-in to two-way sync may add `clips:read`. Require the exact set for the selected mode at exchange and on device token inspection. Never request publishing or deletion permissions.
+- **Non-destructive files.** Never delete, rename, or modify user recordings. Keep deletions independent in both directions. Restore and Re-upload are explicit actions. Downloads must stay outside recording roots and never overwrite an existing file.
 - **Manual re-upload safety:** While a manual re-upload is in flight, keep the existing deletion marker in `library.json` until completion so a failed manual attempt never becomes an automatic upload ([src/worker.rs](src/worker.rs)).
-- **Startup outage tolerance:** Network errors (`reqwest::Error`) during session restore keep `restore_pending = true` and retry rather than discarding the saved session ([src/worker.rs](src/worker.rs)).
+- **Startup outage tolerance:** Keep `restore_pending = true` and retry on network errors (`reqwest::Error`), interrupted response bodies, HTTP 429 and 5xx during session restore. Honor `Retry-After` on 429 ([src/worker.rs](src/worker.rs)).
 
 ## Environment & Build
 
@@ -44,13 +44,17 @@ Build conventions:
 | [src/ui.rs](src/ui.rs) | Main window, toolbar, and compact tray composition. Screen modules live in [src/ui/](src/ui/). |
 | [src/ui/primitives.rs](src/ui/primitives.rs) | Shared controls and layout helpers. [theme.rs](src/ui/theme.rs) defines the OKLCH palette and [icons.rs](src/ui/icons.rs) contains SVG glyphs. |
 | [src/ui/clips.rs](src/ui/clips.rs) | Shared clip titles, links, status, thumbnails, and re-upload controls. |
+| [src/ui/downloads.rs](src/ui/downloads.rs) | Two-way consent, destination picker, download folder and paginated Restore actions. |
 | [src/scenes.rs](src/scenes.rs) and [src/ui_tests.rs](src/ui_tests.rs) | Debug scene fixtures and headless `rune::Runtime` interaction tests. |
-| [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, upload queue, generation-based command cancellation (`AtomicU64`), 60s failure backoff, and manual re-upload requests. |
+| [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, alternating upload and download queues, generation-based cancellation (`AtomicU64`), automatic retries, and manual Re-upload and Restore requests. |
 | [src/library.rs](src/library.rs) | Persistent `Library`, `Rule`, `Record`, `Stamp`, non-overlapping root validation, recursive `Scan::read` (skips dotfiles, symlinks, empty files; matches `.mp4` case-insensitively), and two-observation stability filter (`Scan::ready`). |
-| [src/api.rs](src/api.rs) | Blocking `reqwest` client (redirects disabled), origin validation (HTTPS required except loopback HTTP), PKCE loopback auth (`/auth/device/session`), system keyring storage, resumable multipart upload with SHA-256 `dedupKey` and preview upload, conditional `ETag` clip reads, game search/resolve, and `#[ignore]` Alloy integration test harnesses. |
-| [src/transfer.rs](src/transfer.rs) | Upload `Phase` / `Progress` events, `Part<R>` read wrapper for throttled in-flight speed/progress updates, and FFmpeg preview extraction (`preview()`, 256×144 MJPEG ≤ 24 KiB, rejects frames with ≥ 90% nearly black pixels). |
+| [src/api.rs](src/api.rs) | Blocking `reqwest` client (redirects disabled), V1 errors and retry delays, account storage, resumable multipart upload with SHA-256 `dedupKey` and preview upload, conditional `ETag` clip reads, game search/resolve, and `#[ignore]` Alloy integration test harnesses. |
+| [src/api/device.rs](src/api/device.rs) | Origin validation (HTTPS except loopback HTTP), public instance discovery, PKCE loopback sign-in, system keyring storage, and device token inspection and revocation through `/auth/token`. |
+| [src/api/download.rs](src/api/download.rs) | V1 owner listing via `/me/clips`, authenticated original downloads, type/length checks, and recovery with a matching strong ETag and byte range. |
+| [src/downloads.rs](src/downloads.rs) | Catalogue refresh with pagination and inclusive `updatedSince` every 30s while running, full refresh every 30min, reconciliation by clip ID, retry handling and atomic no-clobber placement of originals. |
+| [src/transfer.rs](src/transfer.rs) | Transfer `Phase` / `Progress` events, `Part<R>` for throttled progress, and FFmpeg preview extraction. Uploaded `preview()` images are 256×144 MJPEG ≤ 24 KiB and reject frames with ≥ 90% nearly black pixels. Local `thumbnail()` can fall back to a brighter frame from dark footage. |
 | [src/files.rs](src/files.rs) | Per-folder recording index (newest first, `PAGE_SIZE = 20`), visible-page tracking, and single-threaded `Previews` FFmpeg decoder that drops stale work when pages change. |
-| [src/recent.rs](src/recent.rs) | Distinct recent uploads (`LIMIT = 20` full, `TRAY_LIMIT = 3` tray) and `Monitor` background thread polling Alloy clip metadata with `ETag`s (5s on view open, 10s while processing, 300s steady state) without blocking uploads. |
+| [src/recent.rs](src/recent.rs) | Distinct clips sorted by Alloy’s `publishedAt` or `createdAt` (`LIMIT = 20` full, `TRAY_LIMIT = 3` tray). Each record keeps `posted_at` separate from its transfer time so dates survive metadata eviction. `Monitor` fetches storage on demand and polls clip metadata with `ETag`s (5s on view open, 10s while processing, 300s steady state) without blocking uploads. |
 | [src/games.rs](src/games.rs) | Debounced background game search merging local Alloy games and SteamGridDB results (Unicode NFKD normalization and ranking) plus SteamGridDB game resolution. |
 
 ### Threading & State Persistence
@@ -58,10 +62,10 @@ Build conventions:
 - **Single instance:** GUI startup checks `rune::single_instance("app.alloy.Sync")`; the worker also acquires an exclusive `fs2` lock on `<data_local_dir>/lock`.
 - **Worker owns durable state:** Only `worker.rs` writes `<data_local_dir>/library.json`. `recent.rs` sends updated metadata cache snapshots back over a channel for the worker to persist.
 - **Local paths** (`directories::ProjectDirs::from("", "Alloy", "Alloy Sync")`):
-  - `<data_local_dir>/library.json` — roots, paused roots, per-folder rules/game links, upload records/checkpoints, cached clip metadata.
+  - `<data_local_dir>/library.json` — roots, paused roots, per-folder rules/game links, optional download folder, completed pairs and upload checkpoints (`uploads`), previously seen IDs displaced by path reuse (`retired`), cached clip metadata. A missing pair stays in history to prevent automatic recreation.
   - `<data_local_dir>/lock` — exclusive worker lock.
   - `<config_dir>/appearance` — `system`, `light`, or `dark`.
-- **Credentials:** Stored via `keyring` under service `"Alloy Sync"` and account `"{origin}/{account}"`.
+- **Credentials.** The `Alloy Sync` keyring service uses `{origin}/{account}` for upload-only and `{origin}/{account}/two-way` for two-way access. Scope changes require the same account. Keep the old credential until the new approval and mode are saved, then revoke the old session.
 
 ### Rune & UI Details
 
@@ -85,8 +89,8 @@ nix flake check
 ### Test Suites
 
 - **Unit & UI Runtime tests (`cargo test --locked -j 1`):** Covers library scanning/rules, multipart resume & API client behavior, preview frame filtering, file indexing, game ranking, metadata scheduling, and headless `rune::Runtime` pointer/keyboard interaction flows.
-- **Alloy server integration ([tests/alloy.sh](tests/alloy.sh)):** Expects a sibling Alloy checkout at `../alloy` (or pass its path as `$1`). Compiles the Rust test binary with `--no-run`, injects [tests/sync_test.go](tests/sync_test.go) and [tests/device_test.go](tests/device_test.go) into Alloy using `go test -overlay` (leaving Alloy's tree unmodified), and runs inside Alloy's Nix dev shell against disposable test databases. Executes the `#[ignore]` Rust tests `api::tests::device_fixture` and `api::tests::alloy_fixture` to verify PKCE consent/revocation, MP4 upload with FFmpeg preview, private unpublished draft state, conditional metadata reads, `404` deletion handling, and explicit re-upload.
-- **Headless render scripts ([tests/render.sh](tests/render.sh)):** Builds the debug binary, defaults `VK_DRIVER_FILES` to `$LAVAPIPE_ICD`, and renders multi-frame strips for scripted interactions (`tests/navigation.json`, `tests/folder-controls.json`, `tests/manage.json`, `tests/appearance.json`, `tests/browse.json`). Intermediate frames are rendered explicitly because focus changes can trigger effects absent on frame 0.
+- **Alloy server integration ([tests/alloy.sh](tests/alloy.sh)):** Expects a sibling Alloy checkout at `../alloy` (or pass its path as `$1`). Compiles the Rust test binary with `--no-run`, injects [tests/sync_test.go](tests/sync_test.go) and [tests/device_test.go](tests/device_test.go) into Alloy using `go test -overlay` (leaving Alloy's tree unmodified), and runs inside Alloy's Nix dev shell against disposable test databases. Executes the `#[ignore]` Rust tests `api::tests::device_fixture` and `api::tests::alloy_fixture` to verify V1 discovery, PKCE consent in both modes, rejection of partial grants, token revocation, storage reservations, quota changes during finalization, MP4 upload with FFmpeg preview, private unpublished drafts, owner listing and byte-for-byte original downloads on a second device, conditional metadata reads, `404` deletion handling, and explicit re-upload.
+- **Headless render scripts ([tests/render.sh](tests/render.sh)):** Builds the debug binary, defaults `VK_DRIVER_FILES` to `$LAVAPIPE_ICD`, and renders multi-frame strips for scripted interactions (`tests/navigation.json`, `tests/folder-controls.json`, `tests/manage.json`, `tests/appearance.json`, `tests/browse.json`). Intermediate frames are rendered explicitly because focus changes can trigger effects absent on frame 0. The script also captures two-way setup, missing copies, download progress, sign-in, paused folders, game search, error banners and account menus at the minimum window size and checks the compact tray.
 
 ## Visual Debugging with Rune Scenes
 
@@ -103,8 +107,10 @@ target/debug/alloy-sync --scene connect --snap /tmp/connection.png
 
 Available `--scene` names:
 - Main views: `folders`, `files`, `recent`, `single`, `removing`, `paused`
+- Error states include `error`, `error-tray`, and `sign-in-error`.
+- Two-way sync scenes include `two-way`, `two-way-error`, `manage-two-way`, `reconnect-two-way`, `downloads`, `light-downloads`, `on-alloy`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`
-- Tray & account: `tray`, `recent-tray`, `connect`, `waiting`, `connected`
+- Tray & account: `tray`, `recent-tray`, `connect`, `reconnect`, `reconnect-tray`, `waiting`, `waiting-tray`, `connected`, `quota`, `unlimited`
 - Light theme: `light`, `light-tray`, `light-connect`, `light-account`
 
 Set `SYNC_PREVIEW_FILE=/path/to/video.mp4` when rendering `files`, `upload`, `upload-tray`, `upload-history`, or `finished-tray` to populate thumbnails using real FFmpeg preview extraction.

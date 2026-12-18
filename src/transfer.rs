@@ -6,11 +6,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Match the binary units Alloy uses for account quotas.
+pub fn storage_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
+        if value < 1024. {
+            break;
+        }
+        value /= 1024.;
+        unit = next;
+    }
+    if value < 10. && value.fract() != 0. {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Checking,
     Preparing,
     Uploading,
+    Downloading(uuid::Uuid),
     Finalizing,
 }
 impl Phase {
@@ -19,6 +38,7 @@ impl Phase {
             Self::Checking => "Checking recording",
             Self::Preparing => "Preparing upload",
             Self::Uploading => "Uploading",
+            Self::Downloading(_) => "Downloading",
             Self::Finalizing => "Finalizing",
         }
     }
@@ -40,19 +60,41 @@ pub type Report = Arc<dyn Fn(Event) + Send + Sync>;
 
 // Files may be short, missing or undecodable. The preview never gates uploading.
 pub fn preview(path: &Path) -> Option<Vec<u8>> {
+    frame(path, false)
+}
+
+/// Local thumbnails may use a dark gameplay frame that we wouldn't send
+/// as an upload preview. The recording itself is always read-only.
+pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
+    frame(path, true)
+}
+
+fn frame(path: &Path, local: bool) -> Option<Vec<u8>> {
     // Replay buffers often start on a loading screen. Try keyframes near
     // the end first, then the opening and a decoded frame for short fades.
     // Reject frames where at least 90% of pixels are nearly black.
-    const FILTER: &str = concat!(
+    const BASE: &str = concat!(
         "trim=end_frame=8,scale=256:144:force_original_aspect_ratio=increase:out_range=full,",
-        "crop=256:144,format=yuv420p,blackframe=amount=0:threshold=24,",
+        "crop=256:144,format=yuv420p,",
+    );
+    const NORMAL: &str = concat!(
+        "blackframe=amount=0:threshold=24,",
         "metadata=mode=select:key=lavfi.blackframe.pblack:value=90:function=less"
     );
-    for seek in [
-        ["-skip_frame", "nokey", "-sseof", "-10"],
-        ["-skip_frame", "nokey", "-ss", "0"],
-        ["-skip_frame", "default", "-ss", "1"],
-    ] {
+    // Dark scenes still have highlights. Require more than 1% of the
+    // pixels at luma 64 or above before lifting shadows in the thumbnail.
+    const DARK: &str = concat!(
+        "blackframe=amount=0:threshold=64,",
+        "metadata=mode=select:key=lavfi.blackframe.pblack:value=99:function=less,",
+        "eq=gamma=1.6:gamma_weight=0.8"
+    );
+    let opening = ["-skip_frame", "nokey", "-ss", "0"];
+    let attempts = [
+        (["-skip_frame", "nokey", "-sseof", "-10"], NORMAL),
+        (opening, NORMAL),
+        (["-skip_frame", "default", "-ss", "1"], NORMAL),
+    ];
+    for (seek, filter) in attempts.into_iter().chain(local.then_some((opening, DARK))) {
         let mut command = Command::new("ffmpeg");
         #[cfg(windows)]
         {
@@ -86,7 +128,7 @@ pub fn preview(path: &Path) -> Option<Vec<u8>> {
                 "1",
                 "-an",
                 "-vf",
-                FILTER,
+                &format!("{BASE}{filter}"),
                 "-threads",
                 "1",
                 "-q:v",
@@ -148,13 +190,20 @@ impl<R: Read> Read for Part<R> {
 mod tests {
     use super::*;
     #[test]
-    fn preview_skips_black_lead_in_and_rejects_all_black_recordings() {
+    fn previews_skip_black_lead_ins_and_only_local_thumbnails_recover_dark_gameplay() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("test.mp4");
-        for (src, usable) in [
-            ("color=black:s=128x72:r=5:d=4", false),
+        for (src, upload, local) in [
+            ("color=black:s=128x72:r=5:d=4", false, false),
+            ("color=0x101010:s=128x72:r=5:d=4", false, false),
+            (
+                "color=black:s=128x72:r=5:d=4,drawbox=x=30:y=30:w=20:h=16:color=white:t=fill",
+                false,
+                true,
+            ),
             (
                 "color=black:s=128x72:r=5:d=4,drawbox=color=white:t=fill:enable=gte(t\\,2)",
+                true,
                 true,
             ),
         ] {
@@ -186,7 +235,13 @@ mod tests {
                 return;
             }
             assert!(encoded.unwrap().success());
-            assert_eq!(preview(&file).is_some(), usable);
+            let preview = preview(&file);
+            let thumb = thumbnail(&file);
+            assert_eq!(preview.is_some(), upload, "{src}");
+            assert_eq!(thumb.is_some(), local, "{src}");
+            if upload {
+                assert_eq!(preview, thumb);
+            }
         }
     }
 

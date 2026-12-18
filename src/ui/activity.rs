@@ -5,7 +5,7 @@ use crate::{State, transfer};
 use rune::{El, col, el, row};
 
 impl Palette {
-    fn upload(&self, s: &State, p: &transfer::Progress, compact: bool) -> El {
+    fn transfer(&self, s: &State, p: &transfer::Progress, compact: bool) -> El {
         use transfer::Phase;
         let fraction = (p.done as f64 / p.total.max(1) as f64).clamp(0., 1.) as f32;
         let detail = match p.phase {
@@ -19,7 +19,10 @@ impl Palette {
                 .min_w(0.)
                 .truncate(),
         );
-        if matches!(p.phase, Phase::Checking | Phase::Uploading) {
+        if matches!(
+            p.phase,
+            Phase::Checking | Phase::Uploading | Phase::Downloading(_)
+        ) {
             title = title.child(txt(
                 format!(
                     "{}%",
@@ -41,7 +44,7 @@ impl Palette {
         info = info
             .child(txt(detail, 12., 400., self.muted).min_w(0.).truncate())
             .child(flex());
-        if p.rate > 0. && p.done < p.total {
+        if p.rate.is_finite() && p.rate > 0. && p.done < p.total {
             let secs = ((p.total - p.done) as f64 / p.rate).ceil() as u64;
             let eta = if secs < 60 {
                 format!("{secs}s")
@@ -53,7 +56,7 @@ impl Palette {
                 if compact {
                     speed
                 } else {
-                    format!("{speed} · ~{eta} left")
+                    format!("{speed} · {eta} left")
                 },
                 12.,
                 400.,
@@ -71,7 +74,11 @@ impl Palette {
             );
         }
         row()
-            .key("upload")
+            .key(if matches!(p.phase, Phase::Downloading(_)) {
+                "download"
+            } else {
+                "upload"
+            })
             .px(12.)
             .center_y()
             .gap(12.)
@@ -84,15 +91,11 @@ impl Palette {
             if !compact {
                 content = content.child(self.line());
             }
-            content = content.child(self.upload(s, progress, compact));
+            content = content.child(self.transfer(s, progress, compact));
         }
-        if !s.error.is_empty() {
-            content = content.child(
-                txt(&s.error, 13., 500., self.warning)
-                    .key("error")
-                    .wrap()
-                    .max_lines(2),
-            );
+        // Two-way setup places the notice next to its approval controls.
+        if !s.error.is_empty() && (compact || s.page != crate::Page::TwoWay) {
+            content = content.child(self.notice("error", &s.error));
         }
         content
     }

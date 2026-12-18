@@ -1,9 +1,15 @@
+//! Alloy V1 requests shared by the worker and background readers.
+mod device;
+mod download;
+pub use device::{Access, SignIn};
+pub use download::Original;
+
 use crate::library::{Game, Record, Stamp, stamp};
 use crate::transfer::{self, Event, Phase, Report};
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine;
 use reqwest::{
-    Url,
+    StatusCode,
     blocking::{Client, RequestBuilder, Response},
 };
 use serde_json::{Value, json};
@@ -13,35 +19,23 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-const SCOPE: &str = "upload_draft";
-const SESSION: &str = "/auth/device/session";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsage {
+    pub used_bytes: u64,
+    // Only an explicit null means unlimited. Reject a missing or invalid field.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub quota_bytes: Option<u64>,
+}
 
 #[derive(Clone)]
 pub struct Api {
     client: Client,
     pub origin: String,
     token: String,
-}
-fn origin(input: &str) -> Result<String> {
-    let url = Url::parse(input.trim()).context("Enter the full Alloy URL including https://")?;
-    ensure!(
-        url.path() == "/"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "Enter only the Alloy server address"
-    );
-    ensure!(
-        url.scheme() == "https"
-            || (url.scheme() == "http"
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
-        "Use HTTPS for remote Alloy servers"
-    );
-    Ok(url.origin().ascii_serialization())
+    access: Access,
 }
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -50,206 +44,141 @@ fn client() -> Result<Client> {
         .timeout(Duration::from_secs(120))
         .build()?)
 }
+
 #[derive(Debug)]
 pub struct SessionExpired;
 impl std::fmt::Display for SessionExpired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Session expired. Sign in again.")
+        f.write_str("Alloy couldn’t verify this sign-in. Please try again.")
     }
 }
 impl std::error::Error for SessionExpired {}
 
-fn checked(r: Response) -> Result<Response> {
-    if r.status() == 401 {
-        return Err(SessionExpired.into());
+#[derive(Debug)]
+pub struct RateLimited(pub Duration);
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Alloy is limiting requests. Try again in {}s.",
+            self.0.as_secs()
+        )
     }
-    ensure!(r.status().is_success(), "Alloy returned {}", r.status());
-    Ok(r)
+}
+impl std::error::Error for RateLimited {}
+
+#[derive(Debug)]
+struct Rejection {
+    status: StatusCode,
+    code: String,
+    details: Value,
+}
+
+impl Rejection {
+    fn may_be_preview(&self) -> bool {
+        match (self.status.as_u16(), self.code.as_str()) {
+            (400, "validation_failed") => self.details["issues"]
+                .as_array()
+                .is_some_and(|issues| issues.iter().any(|issue| issue["path"] == "previewJpeg")),
+            (400 | 413 | 422, "") | (413, "payload_too_large") => true,
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.status.as_u16(), self.code.as_str()) {
+            (413, "storage_quota_exceeded") => {
+                f.write_str("Not enough space on Alloy")?;
+                if let (Some(used), Some(quota)) = (
+                    self.details["usedBytes"].as_u64(),
+                    self.details["quotaBytes"].as_u64(),
+                ) {
+                    write!(
+                        f,
+                        " ({} of {} used)",
+                        transfer::storage_size(used),
+                        transfer::storage_size(quota)
+                    )?;
+                }
+                f.write_str(". Free up space or contact an admin.")
+            }
+            (413, _) => f.write_str("The upload exceeds the server's request size limit."),
+            (403, _) => f.write_str("Access denied. Check your Alloy account permissions."),
+            (409, "dedup_key_conflict") => {
+                f.write_str("Alloy has a different recording with the same upload key.")
+            }
+            (409, "account_deletion_in_progress") => {
+                f.write_str("This Alloy account is being deleted.")
+            }
+            _ => write!(f, "Alloy returned {}", self.status),
+        }
+    }
+}
+impl std::error::Error for Rejection {}
+
+fn checked(r: Response) -> Result<Response> {
+    let status = r.status();
+    if status.is_success() {
+        return Ok(r);
+    }
+    // Keep reqwest's error in the chain for transient failures during restore.
+    match status.as_u16() {
+        401 => return Err(SessionExpired.into()),
+        429 => {
+            let seconds = r
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(60)
+                .max(1);
+            r.error_for_status_ref()
+                .context(RateLimited(Duration::from_secs(seconds.into())))?;
+        }
+        507 => {
+            r.error_for_status_ref()
+                .context("The Alloy server is out of disk space.")?;
+        }
+        500..=599 => {
+            r.error_for_status_ref()
+                .context("Alloy is temporarily unavailable.")?;
+        }
+        _ => {}
+    }
+    let body: Value = serde_json::from_reader(r.take(64 * 1024)).unwrap_or_default();
+    Err(Rejection {
+        status,
+        code: body["error"]["code"].as_str().unwrap_or_default().into(),
+        details: body["error"]["details"].clone(),
+    }
+    .into())
 }
 fn get_json(req: RequestBuilder) -> Result<Value> {
     read_json(req.send()?)
 }
 fn read_json(response: Response) -> Result<Value> {
-    let r = checked(response)?;
-    serde_json::from_reader(r.take(1024 * 1024))
-        .map_err(|_| anyhow::anyhow!("Unexpected response from Alloy"))
+    const LIMIT: usize = 1024 * 1024;
+    let mut body = Vec::new();
+    checked(response)?
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut body)
+        .context("Connection to Alloy interrupted")?;
+    ensure!(body.len() <= LIMIT, "Response from Alloy is too large");
+    serde_json::from_slice(&body).context("Unexpected response from Alloy")
 }
-fn secret() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+pub fn transient(e: &anyhow::Error) -> bool {
+    // Blocking reqwest exposes a connection dropped mid-body as an I/O error.
+    e.is::<reqwest::Error>() || e.is::<std::io::Error>()
 }
-fn callback(target: &str, state: &str) -> Option<String> {
-    let query = target.strip_prefix("/callback?")?;
-    let url = Url::parse(&format!("http://localhost/?{query}")).ok()?;
-    let values = |key: &str| {
-        url.query_pairs()
-            .filter(|(k, _)| k == key)
-            .map(|(_, v)| v.into_owned())
-            .collect::<Vec<_>>()
-    };
-    if values("state") != [state] {
-        return None;
-    }
-    if !values("error").is_empty() {
-        return Some(String::new());
-    }
-    let codes = values("code");
-    (codes.len() == 1 && valid_secret(&codes[0])).then(|| codes[0].clone())
+pub fn not_found(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Rejection>()
+        .is_some_and(|r| r.status == StatusCode::NOT_FOUND)
 }
-fn valid_secret(s: &str) -> bool {
-    s.len() == 43
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-}
-fn entry(origin: &str, account: &str) -> Result<keyring::Entry> {
-    Ok(keyring::Entry::new(
-        "Alloy Sync",
-        &format!("{origin}/{account}"),
-    )?)
-}
+
 impl Api {
-    pub fn restore(server: &str, account: &str) -> Result<Self> {
-        let origin = origin(server)?;
-        let token = entry(&origin, account)?
-            .get_password()
-            .context("Unlock the system keyring or sign in again")?;
-        ensure!(valid_secret(&token), "Invalid saved session");
-        let api = Self {
-            client: client()?,
-            origin,
-            token,
-        };
-        ensure!(api.account()? == account, "Account changed. Sign in again.");
-        Ok(api)
-    }
-    fn account(&self) -> Result<String> {
-        let session = get_json(self.get(SESSION).timeout(Duration::from_secs(10)))?;
-        ensure!(
-            session["scope"] == SCOPE,
-            "Reconnect to Alloy to grant draft-only access."
-        );
-        Ok(session["user"]["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .context("Sign in again")?
-            .to_owned())
-    }
-    fn revoke(&self) -> Result<()> {
-        let response = self
-            .client
-            .delete(self.url(SESSION))
-            .bearer_auth(&self.token)
-            .send()?;
-        if response.status() != 401 {
-            checked(response)?;
-        }
-        Ok(())
-    }
-    pub fn disconnect(&self, account: &str) -> Result<()> {
-        let result = self.revoke();
-        entry(&self.origin, account)?.delete_credential()?;
-        result
-    }
-    pub fn login(server: &str, cancel: impl Fn() -> bool) -> Result<(Self, String)> {
-        let (api, account) = Self::authorize(server, cancel, |url| {
-            webbrowser::open(url.as_str()).context("Cannot open the system browser")
-        })?;
-        if let Err(e) =
-            entry(&api.origin, &account).and_then(|store| Ok(store.set_password(&api.token)?))
-        {
-            let _ = api.revoke();
-            return Err(e.context("Cannot save session in system keyring"));
-        }
-        Ok((api, account))
-    }
-    fn authorize(
-        server: &str,
-        cancel: impl Fn() -> bool,
-        open: impl FnOnce(&Url) -> Result<()>,
-    ) -> Result<(Self, String)> {
-        let origin = origin(server)?;
-        let listener = tiny_http::Server::http("127.0.0.1:0")
-            .map_err(|_| anyhow::anyhow!("Cannot open sign-in callback"))?;
-        let host = listener.server_addr().to_string();
-        let redirect = format!("http://{host}/callback");
-        let state = secret();
-        let verifier = secret();
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let mut url = Url::parse(&format!("{origin}/api/v1/auth/device/authorize"))?;
-        url.query_pairs_mut()
-            .append_pair("redirect_uri", &redirect)
-            .append_pair("state", &state)
-            .append_pair("scope", SCOPE)
-            .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256");
-        open(&url)?;
-        let start = Instant::now();
-        loop {
-            ensure!(!cancel(), "Sign-in cancelled");
-            ensure!(
-                start.elapsed() < Duration::from_secs(300),
-                "Sign-in timed out"
-            );
-            let Some(req) = listener.recv_timeout(Duration::from_millis(200))? else {
-                continue;
-            };
-            let valid = req.method() == &tiny_http::Method::Get
-                && req
-                    .headers()
-                    .iter()
-                    .any(|h| h.field.equiv("Host") && h.value.as_str() == host);
-            let Some(code) = callback(req.url(), &state).filter(|_| valid) else {
-                let _ = req.respond(tiny_http::Response::empty(400));
-                continue;
-            };
-            let _ = req.respond(tiny_http::Response::from_string(
-                "Return to Alloy Sync to finish signing in.",
-            ));
-            ensure!(!code.is_empty(), "Sign-in declined");
-            let client = client()?;
-            let exchange = json!({
-                "code": code,
-                "codeVerifier": verifier,
-                "redirectUri": redirect,
-                "deviceName": "Alloy Sync",
-            });
-            let result = get_json(
-                client
-                    .post(format!("{origin}/api/v1/auth/device/token"))
-                    .json(&exchange),
-            )?;
-            let token = result["sessionToken"]
-                .as_str()
-                .filter(|t| valid_secret(t))
-                .context("Invalid Alloy session")?
-                .to_owned();
-            let api = Self {
-                client,
-                origin,
-                token,
-            };
-            let validated = (|| -> Result<String> {
-                ensure!(
-                    result["scope"] == SCOPE,
-                    "Alloy must support draft-only device access"
-                );
-                let expiry = OffsetDateTime::parse(
-                    result["expiresAt"].as_str().unwrap_or_default(),
-                    &Rfc3339,
-                )?;
-                ensure!(expiry > OffsetDateTime::now_utc(), "Session expired");
-                let account = api.account()?;
-                ensure!(!cancel(), "Sign-in cancelled");
-                Ok(account)
-            })();
-            match validated {
-                Ok(account) => return Ok((api, account)),
-                Err(err) => {
-                    let _ = api.revoke();
-                    return Err(err);
-                }
-            }
-        }
-    }
     fn url(&self, path: &str) -> String {
         format!("{}/api/v1{path}", self.origin)
     }
@@ -258,6 +187,10 @@ impl Api {
     }
     fn post(&self, path: &str) -> RequestBuilder {
         self.client.post(self.url(path)).bearer_auth(&self.token)
+    }
+    pub fn storage(&self) -> Result<StorageUsage> {
+        let usage = get_json(self.get("/me/storage").timeout(Duration::from_secs(8)))?;
+        Ok(serde_json::from_value(usage)?)
     }
     pub fn clip(&self, id: &str, etag: Option<&str>) -> Result<crate::recent::Response> {
         use crate::recent::Response;
@@ -273,9 +206,6 @@ impl Api {
         match response.status().as_u16() {
             304 if etag.is_some() => return Ok(Response::Unchanged),
             404 => return Ok(Response::Missing),
-            429 | 500..=599 => {
-                response.error_for_status_ref()?;
-            }
             _ => {}
         }
         let tag = response
@@ -300,6 +230,7 @@ impl Api {
         );
         let mut next = Record::fresh(stamp);
         next.dedup_key.clone_from(&previous.dedup_key);
+        next.original.clone_from(&previous.original);
         Ok(next)
     }
 
@@ -342,18 +273,37 @@ impl Api {
         Ok(game)
     }
     fn initiate(&self, mut metadata: Value) -> Result<Value> {
-        let response = self.post("/clips").json(&metadata).send()?;
+        let submit = |body: &Value| get_json(self.post("/clips").json(body));
+        let mut result = submit(&metadata);
         // A server or proxy rejecting the optional image should never block
         // the recording. Keep both idempotency keys intact on the retry.
-        if matches!(response.status().as_u16(), 400 | 413 | 422)
-            && metadata
-                .as_object_mut()
-                .and_then(|m| m.remove("previewJpeg"))
-                .is_some()
+        if result.as_ref().is_err_and(|e| {
+            e.downcast_ref::<Rejection>()
+                .is_some_and(Rejection::may_be_preview)
+        }) && metadata
+            .as_object_mut()
+            .and_then(|m| m.remove("previewJpeg"))
+            .is_some()
         {
-            return get_json(self.post("/clips").json(&metadata));
+            result = submit(&metadata);
         }
-        read_json(response)
+        // A quota change at finalize can leave a failed clip holding our ID.
+        // Only replace the ID after verifying that failure. The content key
+        // still protects retries if a response was lost.
+        if let Err(e) = &result
+            && let Some(rejection) = e.downcast_ref::<Rejection>()
+            && rejection.status == StatusCode::CONFLICT
+            && rejection.code == "clip_id_conflict"
+            && let Some(id) = metadata["clientClipId"].as_str()
+            && metadata["dedupKey"].is_string()
+        {
+            let previous = get_json(self.get(&format!("/clips/{id}")))?;
+            if previous["id"] == id && previous["status"] == "failed" {
+                metadata["clientClipId"] = Uuid::new_v4().to_string().into();
+                return submit(&metadata);
+            }
+        }
+        result
     }
 
     pub fn upload(
@@ -384,7 +334,7 @@ impl Api {
         if record.dedup_key.is_none() && record.sent == size {
             let response = self.get(&format!("/clips/{}", record.id)).send()?;
             if response.status() != 404 {
-                let clip: Value = checked(response)?.json()?;
+                let clip = read_json(response)?;
                 if clip["status"] != "pending" {
                     return confirm(record, &clip);
                 }
@@ -418,22 +368,14 @@ impl Api {
             record.dedup_key = Some(format!("sha256:{:x}", hash.finalize()));
             checkpoint(record, 0)?;
         }
-        let title = path
-            .file_stem()
-            .unwrap()
-            .to_string_lossy()
-            .trim()
-            .chars()
-            .take(100)
-            .collect::<String>();
         let mut metadata = json!({
             "clientClipId": record.id,
             "dedupKey": record.dedup_key,
-            "title": title,
+            "title": record.original.as_ref().map(|source| source.title.clone()).unwrap_or_else(|| upload_title(path)),
             "contentType": "video/mp4",
             "sizeBytes": size,
             "privacy": "private",
-            "gameId": game.map(|g| &g.id),
+            "gameId": game.map(|g| &g.id).or_else(|| record.original.as_ref().and_then(|source| source.game_id.as_ref())),
         });
         if let Some(frame) = preview {
             metadata["previewJpeg"] = base64::engine::general_purpose::STANDARD
@@ -520,70 +462,73 @@ impl Api {
         let clip: Value = if response.status() == 409 {
             get_json(self.get(&base))?
         } else {
-            checked(response)?.json()?
+            read_json(response)?
         };
         confirm(record, &clip)
     }
+}
+fn upload_title(path: &Path) -> String {
+    // Alloy measures the title in UTF-16 code units, including emoji.
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let stem = stem.trim();
+    if stem.is_empty() {
+        return "Recording".into();
+    }
+    let mut length = 0;
+    stem.chars()
+        .take_while(|c| {
+            length += c.len_utf16();
+            length <= 100
+        })
+        .collect()
 }
 fn confirm(record: &mut Record, clip: &Value) -> Result<()> {
     ensure!(
         clip["id"] == record.id
             && clip["privacy"] == "private"
-            && clip["publishedAt"].is_null()
+            && clip.get("publishedAt") == Some(&Value::Null)
             && matches!(clip["status"].as_str(), Some("processing" | "ready")),
         "Could not confirm private upload"
     );
     record.sent = record.stamp.size;
     record.slug = clip["gameRef"]["slug"].as_str().map(str::to_owned);
+    // Confirmed uploads are unpublished private drafts.
+    record.posted_at = clip["createdAt"].as_str().and_then(|raw| {
+        time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339).ok()
+    });
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    use super::device::origin;
     use super::*;
     use std::sync::Arc;
-    #[test]
-    fn reject_full_access_device_session() {
+    pub(super) fn test_api() -> (Api, tiny_http::Server) {
         let fixture = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let api = Api {
             client: client().unwrap(),
+            access: Access::Upload,
             origin: format!("http://{}", fixture.server_addr()),
-            token: "test".into(),
+            token: "scoped-token".into(),
         };
-        let server = std::thread::spawn(move || {
-            let req = fixture
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap()
-                .unwrap();
-            assert_eq!(req.url(), "/api/v1/auth/device/session");
-            let body = json!({"user":{"id":"account"},"scope":"full"});
-            req.respond(tiny_http::Response::from_string(body.to_string()))
-                .unwrap();
-        });
-        assert!(
-            api.account()
-                .unwrap_err()
-                .to_string()
-                .contains("draft-only")
-        );
-        server.join().unwrap();
+        (api, fixture)
+    }
+
+    pub(super) fn request(server: &tiny_http::Server) -> tiny_http::Request {
+        server
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .expect("missing Alloy request")
     }
 
     #[test]
     fn refresh_reads_only_the_requested_clip_and_handles_errors() -> Result<()> {
         use crate::recent::Response;
-        let fixture = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let api = Api {
-            client: client()?,
-            origin: format!("http://{}", fixture.server_addr()),
-            token: "scoped-token".into(),
-        };
+        let (api, fixture) = test_api();
         let id = Uuid::new_v4();
         let server = std::thread::spawn(move || {
             for code in [200, 304, 404, 503, 200, 401] {
-                let req = fixture
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap()
-                    .unwrap();
+                let req = request(&fixture);
                 assert_eq!(req.url(), format!("/api/v1/clips/{id}"));
                 assert_eq!(req.method().as_str(), "GET");
                 let header = |name| {
@@ -627,23 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_callback() {
-        let code = "a".repeat(43);
-        assert_eq!(
-            callback(&format!("/callback?code={code}&state=x"), "x"),
-            Some(code.clone())
-        );
-        assert!(callback(&format!("/callback?code={code}&state=y"), "x").is_none());
-        assert!(callback(&format!("/callback?code={code}&state=x&state=y"), "x").is_none());
-        assert!(origin("http://alloy.example").is_err());
-        assert!(origin("https://user@alloy.example").is_err());
-        assert_eq!(
-            origin("https://alloy.example/").unwrap(),
-            "https://alloy.example"
-        );
-    }
-
-    #[test]
     #[ignore = "run with tests/alloy.sh and the isolated Alloy test server"]
     fn alloy_fixture() -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
@@ -653,11 +581,19 @@ mod tests {
         );
         let api = Api {
             client: client()?,
+            access: Access::Upload,
             origin,
             token: std::env::var("SYNC_TEST_TOKEN")?,
         };
         let path = std::path::PathBuf::from(std::env::var("SYNC_TEST_FILE")?).canonicalize()?;
         let mut r = Record::fresh(stamp(&path)?);
+        assert_eq!(
+            api.storage()?,
+            StorageUsage {
+                used_bytes: 0,
+                quota_bytes: Some(r.stamp.size)
+            }
+        );
         use crate::games::GameId;
         let results = api.search_games("CONTROL Resonant")?;
         assert!(results.warning.is_none());
@@ -704,8 +640,32 @@ mod tests {
         assert!(phases.contains(&Phase::Checking) && phases.contains(&Phase::Uploading));
         assert_eq!(phases.last(), Some(&Phase::Finalizing));
         let reserved_id = r.id.clone();
-        api.upload(&path, &mut r, Some(&game), Arc::new(|_| {}), |_, _| Ok(()))?;
+        let key = r.dedup_key.clone();
+        assert_eq!(api.storage()?.used_bytes, r.stamp.size);
+        // A lower quota invalidates the reservation at finalize. Resume must
+        // use the completed ticket without sending any parts again.
+        checked(api.post("/fixture/quota/lower").send()?)?;
+        let err = api
+            .upload(
+                &path,
+                &mut r,
+                Some(&game),
+                Arc::new(|event| {
+                    assert!(!matches!(event, Event::Update(Phase::Uploading, ..)));
+                }),
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<Rejection>().unwrap().code,
+            "storage_quota_exceeded"
+        );
         assert_eq!(r.id, reserved_id);
+        assert_eq!(api.storage()?.used_bytes, 0);
+        checked(api.post("/fixture/quota/restore").send()?)?;
+        api.upload(&path, &mut r, Some(&game), Arc::new(|_| {}), |_, _| Ok(()))?;
+        assert_ne!(r.id, reserved_id);
+        assert_eq!(r.dedup_key, key);
         assert_eq!(r.slug.as_deref(), Some("control-resonant"));
         assert_eq!(r.sent, r.stamp.size);
         let id = r.id.clone();
@@ -726,6 +686,8 @@ mod tests {
         };
         assert_eq!(clip.game_name(), Some("CONTROL Resonant"));
         assert_eq!(clip.label(), "Processing");
+        assert!(clip.posted_at().is_some());
+        assert_eq!(r.posted_at, clip.posted_at());
         assert!(matches!(api.clip(&id, Some(&etag))?, Response::Unchanged));
 
         let mut lib = crate::Library::default();
@@ -737,8 +699,53 @@ mod tests {
         lib.finish(copy.clone(), r, None);
         let previous = &lib.uploads[&copy];
         assert!(api.replacement(&id, previous, stamp(&copy)?).is_err());
+        // A second device should pull the full private original once. The
+        // initial uploader must not download another copy of its own work.
+        let reader = Api {
+            access: Access::TwoWay,
+            token: std::env::var("SYNC_TEST_TWO_WAY")?,
+            ..api.clone()
+        };
+        let owner = std::env::var("SYNC_TEST_USER")?;
+        assert_eq!(api.get("/me/clips").send()?.status(), StatusCode::FORBIDDEN);
+        assert!(reader.originals(&owner, None, None)?.items.is_empty());
+        checked(api.post(&format!("/fixture/ready/{id}")).send()?)?;
+        let mut catalogue = crate::downloads::Catalogue::default();
+        catalogue.refresh(&reader, &owner, || false)?;
+        assert!(catalogue.pending(&lib).is_empty());
+        let dir = tempfile::tempdir()?;
+        let mut second = crate::Library {
+            downloads: Some(dir.path().canonicalize()?),
+            ..Default::default()
+        };
+        assert_eq!(catalogue.pending(&second), [Uuid::parse_str(&id)?]);
+        let source = reader.original(&owner, &id)?;
+        // A ready clip may still be encoding other playback qualities.
+        assert_eq!(source.clip.status, crate::recent::Status::Ready);
+        assert_eq!(source.clip.privacy, crate::recent::Privacy::Private);
+        let (downloaded, received) =
+            crate::downloads::save(&reader, &second, &source, |_, _, _| Ok(()))?;
+        assert_eq!(received.posted_at, clip.posted_at());
+        assert_eq!(std::fs::read(&downloaded)?, std::fs::read(&path)?);
+        second.finish(downloaded.clone(), received, None);
+        catalogue.refresh(&reader, &owner, || false)?;
+        assert!(catalogue.pending(&second).is_empty());
+        let mut downloaded_scan = crate::Scan::default();
+        downloaded_scan.include_downloads(&second)?;
+        assert!(downloaded_scan.ready(&downloaded_scan, &second).is_empty());
         // The isolated fixture simulates an owner deleting the clip in Alloy.
         checked(api.post(&format!("/fixture/remove/{id}")).send()?)?;
+        assert!(crate::api::not_found(
+            &reader.original(&owner, &id).unwrap_err()
+        ));
+        assert_eq!(std::fs::read(&downloaded)?, std::fs::read(&path)?);
+        let restore = reader.replacement(&id, &second.uploads[&downloaded], stamp(&downloaded)?)?;
+        let metadata = restore
+            .original
+            .context("Lost original metadata on Re-upload")?;
+        assert_eq!(metadata.title, source.clip.title);
+        assert_eq!(metadata.game_id.as_deref(), Some(game.id.as_str()));
+        assert_ne!(metadata.title, upload_title(&downloaded));
         let scan = crate::Scan::read(path.parent().unwrap())?;
         assert!(scan.ready(&scan, &lib).is_empty());
         let mut replacement = api.replacement(&id, previous, stamp(&copy)?)?;
@@ -746,6 +753,23 @@ mod tests {
         assert!(replacement.synced.is_none());
         assert_eq!(replacement.sent, 0);
         assert_eq!(replacement.dedup_key, previous.dedup_key);
+        checked(api.post("/fixture/quota/lower").send()?)?;
+        let err = api
+            .upload(
+                &copy,
+                &mut replacement,
+                Some(&game),
+                Arc::new(|_| {}),
+                |_, _| Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<Rejection>().unwrap().code,
+            "storage_quota_exceeded"
+        );
+        assert!(scan.ready(&scan, &lib).is_empty());
+        assert_eq!(lib.uploads[&copy].id, id);
+        checked(api.post("/fixture/quota/restore").send()?)?;
         api.upload(
             &copy,
             &mut replacement,
@@ -761,23 +785,191 @@ mod tests {
         assert!(scan.ready(&scan, &lib).is_empty());
         assert!(matches!(api.clip(&id, None)?, Response::Missing));
         assert!(matches!(api.clip(&new_id, None)?, Response::Found(..)));
+        assert_eq!(api.storage()?.used_bytes, stamp(&copy)?.size);
         Ok(())
     }
     #[test]
-    fn rejected_preview_retries_same_draft_without_image() -> Result<()> {
-        use tiny_http::{Response, Server};
-        let fixture = Server::http("127.0.0.1:0").unwrap();
+    fn storage_requires_an_explicit_quota_or_null() {
+        let usage = |v| serde_json::from_value::<StorageUsage>(v);
+        assert_eq!(
+            usage(json!({"usedBytes":7, "quotaBytes":null})).unwrap(),
+            StorageUsage {
+                used_bytes: 7,
+                quota_bytes: None
+            }
+        );
+        assert_eq!(
+            usage(json!({"usedBytes":0, "quotaBytes":0}))
+                .unwrap()
+                .quota_bytes,
+            Some(0)
+        );
+        assert!(usage(json!({"usedBytes":7})).is_err());
+        assert!(usage(json!({"usedBytes":-1, "quotaBytes":10})).is_err());
+    }
+
+    #[test]
+    fn quota_and_unrelated_validation_failures_do_not_resubmit_the_draft() {
+        let (api, fixture) = test_api();
+        let server = std::thread::spawn(move || {
+            for (status, code, details) in [
+                (
+                    413,
+                    "storage_quota_exceeded",
+                    json!({"quotaBytes":2048, "usedBytes":1024}),
+                ),
+                (
+                    400,
+                    "validation_failed",
+                    json!({"issues":[{"path":"gameId"}]}),
+                ),
+                (
+                    400,
+                    "validation_failed",
+                    json!({"issues":[{"path":"previewJpeg"}]}),
+                ),
+            ] {
+                let mut req = request(&fixture);
+                let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                assert_eq!(body["previewJpeg"], "jpeg");
+                let error = json!({"error":{"code":code, "details":details}});
+                req.respond(
+                    tiny_http::Response::from_string(error.to_string()).with_status_code(status),
+                )
+                .unwrap();
+            }
+            let mut req = request(&fixture);
+            let body: Value = serde_json::from_reader(req.as_reader()).unwrap();
+            assert!(body.get("previewJpeg").is_none());
+            req.respond(tiny_http::Response::from_string("{}")).unwrap();
+        });
+        let attempt = || api.initiate(json!({"previewJpeg":"jpeg"}));
+        let quota = attempt().unwrap_err().to_string();
+        assert!(quota.contains("1 KiB of 2 KiB used"));
+        assert!(attempt().is_err());
+        assert!(attempt().is_ok());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_conflicting_active_clip_never_gets_a_second_id() {
+        let (api, fixture) = test_api();
+        let id = Uuid::new_v4().to_string();
+        let metadata = json!({"clientClipId":id, "dedupKey":"key"});
+        let server = std::thread::spawn(move || {
+            request(&fixture)
+                .respond(
+                    tiny_http::Response::from_string(r#"{"error":{"code":"clip_id_conflict"}}"#)
+                        .with_status_code(409),
+                )
+                .unwrap();
+            let req = request(&fixture);
+            assert_eq!(req.url(), format!("/api/v1/clips/{id}"));
+            let body = json!({"id":id,"status":"ready"});
+            req.respond(tiny_http::Response::from_string(body.to_string()))
+                .unwrap();
+        });
+        let error = api.initiate(metadata).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Rejection>().unwrap().code,
+            "clip_id_conflict"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn throttling_and_server_outages_are_transient_during_restore() {
+        let (api, fixture) = test_api();
+        let server =
+            std::thread::spawn(move || {
+                for status in [429, 503, 401] {
+                    request(&fixture)
+                        .respond(tiny_http::Response::empty(status).with_header(
+                            tiny_http::Header::from_bytes("Retry-After", "37").unwrap(),
+                        ))
+                        .unwrap();
+                }
+            });
+        let err = api.account().unwrap_err();
+        assert!(transient(&err));
+        assert_eq!(
+            err.downcast_ref::<RateLimited>().unwrap().0,
+            Duration::from_secs(37)
+        );
+        assert!(transient(&api.account().unwrap_err()));
+        let err = api.account().unwrap_err();
+        assert!(!transient(&err) && err.is::<SessionExpired>());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn dropped_response_body_is_a_transient_error() -> Result<()> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let api = Api {
             client: client()?,
-            origin: format!("http://{}", fixture.server_addr()),
-            token: "test".into(),
+            origin: format!("http://{}", listener.local_addr()?),
+            access: Access::Upload,
+            token: "scoped-token".into(),
         };
         let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 88\r\n\r\n{\"user\":")
+                .unwrap();
+        });
+        assert!(transient(&api.account().unwrap_err()));
+        server.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn titles_fit_v1_even_at_a_surrogate_pair_boundary() {
+        let long = format!("{}💿.mp4", "x".repeat(99));
+        assert_eq!(upload_title(Path::new(&long)), "x".repeat(99));
+        assert_eq!(
+            upload_title(Path::new("  Final round 💿 .mp4")),
+            "Final round 💿"
+        );
+        assert_eq!(upload_title(Path::new("   .mp4")), "Recording");
+    }
+
+    #[test]
+    fn only_a_confirmed_unpublished_private_draft_completes_the_upload() {
+        let mut record = Record::fresh(Stamp {
+            size: 12,
+            modified: std::time::SystemTime::now(),
+        });
+        let mut clip = json!({"id": record.id, "status":"ready", "privacy":"private"});
+        assert!(confirm(&mut record, &clip).is_err());
+        clip["publishedAt"] = Value::Null;
+        for (field, value) in [
+            ("publishedAt", "2026-01-01T00:00:00Z"),
+            ("privacy", "public"),
+            ("status", "failed"),
+            ("id", "other"),
+        ] {
+            let mut wrong = clip.clone();
+            wrong[field] = value.into();
+            assert!(confirm(&mut record, &wrong).is_err());
+            assert_eq!(record.sent, 0);
+        }
+        confirm(&mut record, &clip).unwrap();
+        assert_eq!(record.sent, 12);
+    }
+
+    #[test]
+    fn rejected_preview_retries_same_draft_without_image() -> Result<()> {
+        use tiny_http::Response;
+        let (api, fixture) = test_api();
+        let server = std::thread::spawn(move || {
             for status in [413, 200] {
-                let mut req = fixture
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap()
-                    .unwrap();
+                let mut req = request(&fixture);
                 let mut body: Value = serde_json::from_reader(req.as_reader()).unwrap();
                 assert_eq!(
                     body.as_object_mut().unwrap().remove("previewJpeg"),
@@ -797,19 +989,16 @@ mod tests {
     }
     #[test]
     fn multipart_resume_sends_only_missing_parts() -> Result<()> {
-        use tiny_http::{Response, Server};
-        let fixture = Server::http("127.0.0.1:0").unwrap();
-        let api = Api {
-            client: client()?,
-            origin: format!("http://{}", fixture.server_addr()),
-            token: "test".into(),
-        };
+        use tiny_http::Response;
+        let (api, fixture) = test_api();
         let dir = tempfile::tempdir()?;
         let path = dir.path().canonicalize()?.join("Round.mp4");
         std::fs::write(&path, b"abcdefgh")?;
         let id = Uuid::new_v4().to_string();
         let mut r = Record {
+            posted_at: None,
             stamp: stamp(&path)?,
+            original: None,
             id: id.clone(),
             slug: None,
             synced: None,
@@ -829,10 +1018,7 @@ mod tests {
             .into_iter()
             .enumerate()
             {
-                let mut req = fixture
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap()
-                    .unwrap();
+                let mut req = request(&fixture);
                 assert_eq!(req.method().as_str(), method);
                 assert_eq!(
                     req.url(),
@@ -843,9 +1029,8 @@ mod tests {
                     }
                 );
                 assert!(
-                    req.headers().iter().any(
-                        |h| h.field.equiv("Authorization") && h.value.as_str() == "Bearer test"
-                    )
+                    req.headers().iter().any(|h| h.field.equiv("Authorization")
+                        && h.value.as_str() == "Bearer scoped-token")
                 );
                 let mut bytes = String::new();
                 req.as_reader().read_to_string(&mut bytes).unwrap();
@@ -895,6 +1080,20 @@ mod tests {
     #[test]
     #[ignore = "run with tests/alloy.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
+        for access in [Access::Upload, Access::TwoWay] {
+            approve_device(access, access)?;
+        }
+        // The Alloy consent form allows deselecting a requested permission.
+        // Never install a partial grant or leave it active on the server.
+        let err = approve_device(Access::TwoWay, Access::Upload).unwrap_err();
+        ensure!(
+            err.to_string().contains("read access"),
+            "Unexpected partial consent result: {err}"
+        );
+        Ok(())
+    }
+
+    fn approve_device(access: Access, granted: Access) -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
         ensure!(
             origin.starts_with("http://127.0.0.1:"),
@@ -902,14 +1101,28 @@ mod tests {
         );
         let account = std::env::var("SYNC_TEST_USER")?;
         let start = Instant::now();
-        let (api, id) = Api::authorize(
+        let (api, user) = Api::authorize(
             &origin,
+            access,
             || start.elapsed() > Duration::from_secs(8),
+            |_| {},
             |url| {
                 let browser = client()?;
-                let mut params = url.query_pairs().into_owned().collect::<Vec<_>>();
+                let start = browser.get(url.clone()).send()?;
+                ensure!(start.status() == 302, "Device sign-in failed");
+                let confirmation = url.join(start.headers()["Location"].to_str()?)?;
+                ensure!(
+                    confirmation.path() == "/device/authorize",
+                    "Expected device consent"
+                );
+                let mut params = confirmation.query_pairs().into_owned().collect::<Vec<_>>();
+                assert!(params.contains(&("scope".into(), access.permissions().join(" "))));
+                assert!(params.contains(&("device_name".into(), "Alloy Sync".into())));
                 params.push(("userId".into(), account.clone()));
                 params.push(("decision".into(), "approve".into()));
+                for permission in granted.permissions() {
+                    params.push(("permission".into(), (*permission).into()));
+                }
                 let response = browser
                     .post(format!("{origin}/api/v1/auth/device/authorize"))
                     .form(&params)
@@ -929,7 +1142,8 @@ mod tests {
                 Ok(())
             },
         )?;
-        assert_eq!(id, account);
+        assert_eq!(user.id, account);
+        assert_eq!(user.username, std::env::var("SYNC_TEST_USERNAME")?);
         assert!(api.token != std::env::var("SYNC_TEST_COOKIE")?);
         api.revoke()?;
         assert!(api.account().unwrap_err().is::<SessionExpired>());

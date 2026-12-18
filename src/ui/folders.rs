@@ -1,5 +1,5 @@
 use super::icons::{CLIP, DOWN, FOLDER, PAUSE, PLAY, PLUS, RIGHT, TRASH};
-use super::primitives::{ButtonStyle, flex, scroll_list, txt};
+use super::primitives::{ButtonStyle, PAGE_GAP, flex, scroll_list, txt};
 use super::{Palette, name};
 use crate::{Command, State};
 use rune::{El, TextEdit, Tx, col, el, icon, row};
@@ -20,13 +20,19 @@ fn choose(s: &mut State, _: &mut Tx) {
 
 impl Palette {
     pub(super) fn folders(&self, s: &State) -> El {
-        if s.lib.roots.is_empty() {
-            return col()
+        if s.lib.roots.is_empty() && s.lib.downloads.is_none() {
+            let mut empty = col()
                 .key("empty")
                 .grow(1.)
                 .center()
-                .gap(20.)
-                .child(icon(&FOLDER, 48.).color(self.accent))
+                .gap(16.)
+                .child(icon(&FOLDER, 40.).color(self.accent))
+                .child(
+                    self.hint(
+                        "Choose a folder, then turn on uploads to send MP4s as private drafts.",
+                    )
+                    .wrap(),
+                )
                 .child(
                     self.button(
                         "choose",
@@ -37,8 +43,15 @@ impl Palette {
                     )
                     .h(40.),
                 );
+            if s.connected {
+                empty = empty.child(self.setup_downloads());
+            }
+            return empty;
         }
-        let mut list = scroll_list("tree");
+        let mut list = scroll_list("tree").gap(PAGE_GAP);
+        if let Some(dir) = &s.lib.downloads {
+            list = list.child(self.download_folder(s, dir).key("downloads-folder"));
+        }
         let mut i = 0;
         for (index, root) in s.lib.roots.iter().enumerate() {
             let paused = s.lib.paused.contains(root);
@@ -49,6 +62,13 @@ impl Palette {
             } else {
                 ("Pause folder", &PAUSE)
             };
+            let mut title_line = row()
+                .center_y()
+                .gap(8.)
+                .child(txt(name(root), 15., 600., self.fg).min_w(0.).elide_middle());
+            if paused {
+                title_line = title_line.child(self.badge("Paused"));
+            }
             let mut group = col()
                 .border(1., self.border)
                 .radius(12.)
@@ -57,7 +77,8 @@ impl Palette {
                     row()
                         .center_y()
                         .min_h(70.)
-                        .px(16.)
+                        .pl(16.)
+                        .pr(12.)
                         .gap(10.)
                         .child(
                             el().size(38., 38.)
@@ -67,15 +88,10 @@ impl Palette {
                                 .child(icon(&FOLDER, 21.).color(self.accent)),
                         )
                         .child(
-                            col()
-                                .grow(1.)
-                                .min_w(0.)
-                                .gap(4.)
-                                .child(txt(name(root), 15., 600., self.fg).elide_middle())
-                                .child(
-                                    self.hint(root.parent().unwrap_or(root).display().to_string())
-                                        .elide_middle(),
-                                ),
+                            col().grow(1.).min_w(0.).gap(4.).child(title_line).child(
+                                self.hint(root.parent().unwrap_or(root).display().to_string())
+                                    .elide_middle(),
+                            ),
                         )
                         .child(
                             self.action(format!("pause-{index}"), title, move |s, _| {
@@ -93,16 +109,13 @@ impl Palette {
                                 if paused { self.accent } else { self.fg },
                             )),
                         )
-                        .child(
-                            self.ghost_icon(
-                                format!("remove-{index}"),
-                                "Remove folder from Sync",
-                                &TRASH,
-                                17.,
-                                move |s, _| s.removing = Some(remove.clone()),
-                            )
-                            .px(9.),
-                        ),
+                        .child(self.ghost_icon(
+                            format!("remove-{index}"),
+                            "Remove folder from Sync",
+                            &TRASH,
+                            17.,
+                            move |s, _| s.removing = Some(remove.clone()),
+                        )),
                 );
             for (p, n) in s
                 .folders
@@ -114,26 +127,32 @@ impl Palette {
                     .child(self.folder_row(s, root, p, *n, i));
                 i += 1;
             }
-            list = list.child(group).child(el().min_h(16.));
+            list = list.child(group.key(format!("root-{}", root.display())));
+        }
+        let mut header = row()
+            .center_y()
+            .gap(10.)
+            .child(self.heading(if s.lib.downloads.is_some() {
+                "Sync folders"
+            } else {
+                "Recording folders"
+            }))
+            .child(flex());
+        if s.connected && s.lib.downloads.is_none() {
+            header = header.child(self.setup_downloads());
         }
         col()
             .key("library")
             .grow(1.)
             .min_h(0.)
-            .gap(16.)
-            .child(
-                row()
-                    .center_y()
-                    .child(txt("Recording folders", 20., 600., self.fg))
-                    .child(flex())
-                    .child(self.button(
-                        "choose",
-                        "Add folder",
-                        ButtonStyle::Secondary,
-                        &PLUS,
-                        choose,
-                    )),
-            )
+            .gap(PAGE_GAP)
+            .child(header.child(self.button(
+                "choose",
+                "Add folder",
+                ButtonStyle::Secondary,
+                &PLUS,
+                choose,
+            )))
             .child(list)
     }
 

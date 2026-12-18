@@ -2,6 +2,7 @@
 mod account;
 mod activity;
 mod clips;
+mod downloads;
 mod folders;
 mod history;
 mod icons;
@@ -10,8 +11,8 @@ mod primitives;
 mod recordings;
 mod theme;
 
-use crate::{Page, State};
-use icons::{CLOSE, EXPAND, FOLDER, HISTORY, LOGO, PAUSE, PLAY, SERVER};
+use crate::{Command, Page, State, api};
+use icons::{BROWSER, CLOSE, EXPAND, FOLDER, HISTORY, LOGO, PAUSE, PLAY, SERVER};
 use primitives::{ButtonStyle, flex, txt};
 use rune::{Cx, El, Icon, TextStyle, col, el, icon, row, text};
 use std::path::Path;
@@ -33,18 +34,14 @@ fn name(p: &Path) -> String {
 }
 
 fn status(s: &State) -> &'static str {
-    if s.busy {
-        "Waiting for browser"
-    } else if !s.connected {
-        "Not connected"
-    } else if let Some(progress) = &s.progress {
+    if let Some(progress) = &s.progress {
         progress.phase.label()
-    } else if !s.lib.rules.values().any(|r| r.enabled) {
-        "No folders enabled"
-    } else if !s.lib.running || !s.lib.has_active_folder() {
-        "Sync paused"
+    } else if !s.lib.running {
+        "Auto-sync paused"
     } else if !s.error.is_empty() {
         "Needs attention"
+    } else if s.lib.downloads.is_some() {
+        "Two-way sync"
     } else {
         "Watching folders"
     }
@@ -63,17 +60,32 @@ impl Palette {
             .child(text("sync").font(wordmark).color(self.fg))
     }
 
+    fn approval(&self, phase: api::SignIn) -> El {
+        row()
+            .gap(10.)
+            .center_y()
+            .child(icon(&BROWSER, 20.).color(self.accent))
+            .child(self.label(phase.label()))
+            .child(flex())
+            .child(
+                self.action("cancel-access", "Cancel sign-in", |s, _| {
+                    s.send(Command::Cancel)
+                })
+                .child(self.label("Cancel")),
+            )
+    }
+
     fn control(&self, s: &State) -> El {
         let (title, ic) = if !s.connected {
             ("Connect to Alloy", &SERVER)
-        } else if !s.lib.rules.values().any(|r| r.enabled) {
+        } else if !s.lib.has_folders() {
             ("Choose folders", &FOLDER)
         } else if !s.lib.has_active_folder() {
             ("Manage folders", &FOLDER)
         } else if s.lib.running {
-            ("Pause sync", &PAUSE)
+            ("Pause auto-sync", &PAUSE)
         } else {
-            ("Resume sync", &PLAY)
+            ("Resume auto-sync", &PLAY)
         };
         self.button(
             "control",
@@ -89,7 +101,8 @@ impl Palette {
     }
 
     fn nav(&self, s: &State, page: Page, id: &str, title: &str, ic: &'static Icon) -> El {
-        let selected = s.page == page;
+        let selected = s.page == page
+            || (page == Page::Folders && matches!(s.page, Page::TwoWay | Page::OnAlloy));
         let c = if selected {
             self.accent
         } else {
@@ -118,7 +131,9 @@ impl Palette {
             .child(self.nav(s, Page::Folders, "folders", "Folders", &FOLDER))
             .child(self.nav(s, Page::Recent, "recent", "Recent clips", &HISTORY))
             .child(flex());
-        if s.connected && s.lib.has_active_folder() {
+        if s.can_reconnect() && !s.account_open {
+            bar = bar.child(self.reconnect(false));
+        } else if s.connected && s.sign_in.is_none() && s.lib.has_active_folder() {
             bar = bar.child(self.control(s));
         }
         bar.child(self.account_button(s))
@@ -146,18 +161,22 @@ impl Palette {
                     )),
             );
 
-        let panel = if s.connected && s.lib.has_active_folder() {
+        let panel = if let Some(phase) = s.sign_in {
+            panel.child(self.approval(phase))
+        } else if s.can_reconnect() {
+            panel.child(self.reconnect_tray(s))
+        } else if s.connected && s.lib.has_active_folder() {
             panel.child(
                 row()
                     .gap(8.)
                     .center_y()
-                    .child(el().size(7., 7.).radius(4.).fill(
-                        if s.lib.running && s.lib.has_active_folder() {
-                            self.success
-                        } else {
-                            self.muted
-                        },
-                    ))
+                    .child(el().size(7., 7.).radius(4.).fill(if !s.lib.running {
+                        self.muted
+                    } else if s.error.is_empty() || s.progress.is_some() {
+                        self.success
+                    } else {
+                        self.warning
+                    }))
                     .child(self.label(status(s)))
                     .child(flex())
                     .child(self.control(s)),
@@ -182,7 +201,16 @@ impl Palette {
         if s.compact {
             return self.compact(s);
         }
-        let body = if let Some(p) = &s.picker {
+        // On first launch the sign-in form takes the place of the folder
+        // invitation, so even a failed sign-in has room at minimum size.
+        let onboarding = s.account_open
+            && !s.connected
+            && s.page == Page::Folders
+            && s.lib.roots.is_empty()
+            && s.lib.downloads.is_none();
+        let body = if onboarding {
+            col().grow(1.).center().child(self.account_panel(s, true))
+        } else if let Some(p) = &s.picker {
             self.picker(s, p)
         } else if let Some(folder) = &s.folder {
             self.recordings(s, folder)
@@ -190,6 +218,8 @@ impl Palette {
             match s.page {
                 Page::Folders => self.folders(s),
                 Page::Recent => self.recent(s, false),
+                Page::TwoWay => self.two_way(s),
+                Page::OnAlloy => self.on_alloy(s),
             }
         };
         let content = col()
@@ -215,8 +245,13 @@ impl Palette {
                     .center()
                     .child(self.with_activity(content, s, false)),
             );
-        if s.account_open {
-            root.child(self.account_panel(s))
+        if s.account_open && !onboarding {
+            root.child(self.account_panel(s, false).anchored_fit(
+                "connection",
+                rune::Side::Bottom,
+                rune::Align::End,
+                8.,
+            ))
         } else if let Some(p) = &s.removing
             && let Some(index) = s.lib.roots.iter().position(|r| r == p)
         {
