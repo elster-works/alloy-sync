@@ -1,0 +1,46 @@
+name: Bug report
+description: Something went wrong in Alloy Sync.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [existing issues](https://github.com/elster-works/alloy-sync/issues) first. If you found a way to access someone else's clips or expose a token, [report it privately](https://github.com/elster-works/alloy-sync/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you expect instead? For a transfer, say which copy you still have.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      placeholder: |
+        1. Pause auto-sync.
+        2. Open Folders and choose On Alloy only.
+        3. Click Restore.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: System and versions
+      description: Include your OS, the Sync build or commit, and your Alloy server version if known.
+      placeholder: Windows 11, Sync 0.1.0, Alloy 1.0.0-rc.3
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Sync mode
+      options:
+        - Upload only
+        - Two-way sync
+        - Signed out or unsure
+  - type: textarea
+    id: details
+    attributes:
+      label: Error message or screenshot
+      description: Remove private thumbnails, paths, server names and account details. Never attach library.json, sign-in links or tokens.

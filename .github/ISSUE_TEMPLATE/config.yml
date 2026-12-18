@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security issue privately
+    url: https://github.com/elster-works/alloy-sync/security/advisories/new
+    about: Use a private report for exposed clips, credentials or unexpected file access.
+  - name: Set up Sync or recover a clip
+    url: https://github.com/elster-works/alloy-sync/blob/main/docs/usage.md
+    about: Check folder switches, read access, missing copies and interrupted transfers.
