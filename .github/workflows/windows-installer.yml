@@ -2,9 +2,18 @@ name: Windows installer
 
 on:
   pull_request:
+    paths-ignore: &unrelated
+      - '**.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/dependabot.yml'
+      - '.gitignore'
+      - 'flake.nix'
+      - 'flake.lock'
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore: *unrelated
   workflow_dispatch:
 
 permissions:
