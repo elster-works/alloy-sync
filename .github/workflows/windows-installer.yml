@@ -41,7 +41,7 @@ jobs:
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\app.alloy.Sync'
           $install = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode) { throw 'Installation failed' }
-          foreach ($path in "$dir\alloy-sync.exe", "$dir\ffmpeg.exe", "$dir\Uninstall.exe", $shortcut, $key) {
+          foreach ($path in "$dir\alloy-sync.exe", "$dir\ffmpeg.exe", "$dir\Alloy-LICENSE.txt", "$dir\MonaSans-LICENSE.txt", "$dir\Uninstall.exe", $shortcut, $key) {
             if (!(Test-Path $path)) { throw "Missing $path" }
           }
           & "$dir\ffmpeg.exe" -version

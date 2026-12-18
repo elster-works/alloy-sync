@@ -60,6 +60,8 @@
 
         postInstall = ''
           install -Dm644 assets/icon.png "$out/share/icons/hicolor/512x512/apps/${appId}.png"
+          install -Dm644 -t "$out/share/licenses/${manifest.name}" \
+            assets/Alloy-LICENSE.txt assets/fonts/MonaSans-LICENSE.txt
           wrapProgram "$out/bin/alloy-sync" \
             --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath libraries}" \
             --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.xdg-utils ]}"

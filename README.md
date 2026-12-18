@@ -17,13 +17,19 @@ Alloy Sync has no publishing action. Private clips are visible only to the owner
 
 ### Windows
 
-Download the `alloy-sync-windows-x64` artifact from a successful [Windows installer run](https://github.com/zekurio/alloy-sync/actions/workflows/windows-installer.yml) on `main`. Extract the ZIP and run `Alloy-Sync-<version>-x64-setup.exe`. The installer is unsigned and installs for the current user without administrator access.
+Download the `alloy-sync-windows-x64` artifact from a successful [Windows installer run](https://github.com/elster-works/alloy-sync/actions/workflows/windows-installer.yml) on `main`. Extract the ZIP and run `Alloy-Sync-<version>-x64-setup.exe`. The installer is unsigned and installs for the current user without administrator access.
 
 Open **Alloy Sync** from Start. Quit from the tray before upgrading or uninstalling. Removing the app from Windows Settings keeps your recordings, sync history, and preferences. Sign out first to remove the saved credentials.
 
 ### Linux
 
-From the repository root, run the packaged app or start it directly in the tray:
+Run Alloy Sync directly from GitHub with Nix flakes enabled.
+
+```sh
+nix run github:elster-works/alloy-sync
+```
+
+From a local checkout, run the packaged app or start it directly in the tray.
 
 ```sh
 nix run .
@@ -127,4 +133,4 @@ See [AGENTS.md](AGENTS.md) for architecture notes, verification commands, integr
 
 ---
 
-The logo and tray artwork come from Alloy. The app icons come from Alloy Desktop. The Windows package includes [FFmpeg 8.1.2 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) with its license and build notes.
+The logo and tray artwork come from Alloy. The app icons come from Alloy Desktop. Both use the [MIT license for the artwork](assets/Alloy-LICENSE.txt). [Mona Sans](assets/fonts/MonaSans-LICENSE.txt) uses the SIL Open Font License. The Windows package includes [FFmpeg 8.1.2 essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.2) with its license and build notes.
