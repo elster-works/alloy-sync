@@ -1,0 +1,26 @@
+{
+  "repo": "elster-works/alloy-brand",
+  "ref": "ad0dd128e8b1b2b6a0ad7fe1a1a3ecca0d15f8cf",
+  "files": {
+    "assets/logo.svg": {
+      "source": "icons/mark.svg",
+      "sha256": "25df58bfe42ad3ad141152f13bc06dad4448bc221cfbf48dbb5261a9fbdd394f"
+    },
+    "assets/icon.png": {
+      "source": "icons/app-icon-512.png",
+      "sha256": "16ca72903e021bcad83c6ae84a21d87fedcc97db84af0b12b1d34d83c2f168f1"
+    },
+    "assets/icon.ico": {
+      "source": "icons/app-icon.ico",
+      "sha256": "636072092c9f9372493d01e53fd86edf5c95765f08acb35444f2669cacf9c3c7"
+    },
+    "assets/tray-32.png": {
+      "source": "icons/app-icon-32.png",
+      "sha256": "005b94b395dc108d484722dc50257f779678d8861825593c3e3e92c8cdb64650"
+    },
+    "assets/tray-64.png": {
+      "source": "icons/app-icon-64.png",
+      "sha256": "1ecb2b395648cbd690ea708e219340d4809c6c001100615373d122e7d48c061b"
+    }
+  }
+}

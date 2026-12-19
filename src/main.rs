@@ -247,6 +247,12 @@ impl State {
     }
 }
 
+fn tray_icon() -> Result<TrayIcon, rune::TrayError> {
+    let base = TrayIcon::from_png(include_bytes!("../assets/tray-32.png"))?;
+    let hidpi = TrayIcon::from_png(include_bytes!("../assets/tray-64.png"))?;
+    Ok(base.with_representation(hidpi))
+}
+
 fn main() {
     rune::set_app_id(ID);
     let headless = std::env::args()
@@ -293,33 +299,31 @@ fn main() {
         app = app.args(std::env::args().skip(1));
     }
     if !headless {
-        let handle = app.handle();
-        let spec = TraySpec::new(
-            ID,
-            "Alloy Sync",
-            TrayIcon::rgba(32, 32, include_bytes!("../assets/tray.rgba").to_vec()),
-        )
-        .tooltip("Alloy Sync")
-        .menu_on_primary_click(false)
-        .menu(vec![
-            TrayItem::action("quick", "Sync controls"),
-            TrayItem::action("full", "Open Alloy Sync"),
-            TrayItem::Separator,
-            TrayItem::action("quit", "Quit"),
-        ]);
-        match Tray::new(spec, move |event| {
-            let (small, token) = match event {
-                TrayEvent::Activate { token } => (true, token),
-                TrayEvent::Menu(id) if id == "quit" => return handle.quit(),
-                TrayEvent::Menu(id) => (id == "quick", None),
-                TrayEvent::HostChanged(false) => return handle.open(),
-                _ => return,
-            };
-            if small {
-                handle.update(move |s, _| s.show_popup(token));
-            } else {
-                handle.update(|s, _| s.show_full());
-            }
+        match tray_icon().and_then(|icon| {
+            let handle = app.handle();
+            let spec = TraySpec::new(ID, "Alloy Sync", icon)
+                .tooltip("Alloy Sync")
+                .menu_on_primary_click(false)
+                .menu(vec![
+                    TrayItem::action("quick", "Sync controls"),
+                    TrayItem::action("full", "Open Alloy Sync"),
+                    TrayItem::Separator,
+                    TrayItem::action("quit", "Quit"),
+                ]);
+            Tray::new(spec, move |event| {
+                let (small, token) = match event {
+                    TrayEvent::Activate { token } => (true, token),
+                    TrayEvent::Menu(id) if id == "quit" => return handle.quit(),
+                    TrayEvent::Menu(id) => (id == "quick", None),
+                    TrayEvent::HostChanged(false) => return handle.open(),
+                    _ => return,
+                };
+                if small {
+                    handle.update(move |s, _| s.show_popup(token));
+                } else {
+                    handle.update(|s, _| s.show_full());
+                }
+            })
         }) {
             Ok(t) => {
                 tray = Some(t);
@@ -345,3 +349,13 @@ fn main() {
 
 #[cfg(all(test, debug_assertions))]
 mod ui_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::tray_icon;
+
+    #[test]
+    fn embedded_tray_icons_decode() {
+        assert!(tray_icon().is_ok());
+    }
+}
