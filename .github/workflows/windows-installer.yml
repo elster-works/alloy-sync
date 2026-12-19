@@ -7,9 +7,12 @@ on:
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
+      - '.github/workflows/brand.yml'
       - '.gitignore'
+      - 'brand.json'
       - 'flake.nix'
       - 'flake.lock'
+      - 'scripts/sync-brand.py'
   push:
     branches: [main]
     tags: ['v*']

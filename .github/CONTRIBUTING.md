@@ -29,12 +29,15 @@ If you use direnv with Nushell, put `use flake .` in the project's `.envrc` and 
 Run the checks that cover your change inside `nix develop`.
 
 ```sh
+python3 scripts/sync-brand.py --check --offline
 cargo fmt --check
 cargo test --locked -j 1
 cargo clippy --locked -j 1 --all-targets -- -D warnings
 tests/render.sh
 nix flake check
 ```
+
+Shared brand icons are pinned in [brand.json](../brand.json) to `elster-works/alloy-brand` and kept checked in locally. Run `python3 scripts/sync-brand.py --sync` to restore the pinned files, or `python3 scripts/sync-brand.py --update [ref]` to pull a newer revision without cloning the brand repository.
 
 The two ignored Rust tests need an [Alloy](https://github.com/zekurio/alloy) checkout and `jq`. Run `tests/alloy.sh` with Alloy at `../alloy`, or pass its path as the first argument. The script runs both tests against disposable databases using a Go overlay. It leaves the Alloy checkout untouched.
 

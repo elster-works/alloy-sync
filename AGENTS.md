@@ -78,12 +78,23 @@ Build conventions:
 Run all checks inside `nix develop`:
 
 ```sh
+python3 scripts/sync-brand.py --check
 cargo test --locked -j 1
 tests/alloy.sh
 tests/render.sh
 cargo clippy --locked -j 1 --all-targets -- -D warnings
 cargo fmt --check
 nix flake check
+```
+
+### Brand Assets
+
+Shared icons (`assets/logo.svg`, `assets/icon.png`, `assets/icon.ico`, `assets/tray-32.png`, `assets/tray-64.png`) are checked in locally and pinned to `elster-works/alloy-brand` in [brand.json](brand.json). Verify or sync them without cloning the brand repo:
+
+```sh
+python3 scripts/sync-brand.py --check --offline
+python3 scripts/sync-brand.py --sync
+python3 scripts/sync-brand.py --update
 ```
 
 ### Test Suites
