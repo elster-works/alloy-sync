@@ -25,6 +25,8 @@ pub const HEADER: f32 = 56.;
 /// The header, the page and the bar share one centered column.
 const COLUMN: f32 = 1040.;
 const MARGIN: f32 = 28.;
+/// Below this width the header has no room to spell out failures.
+const INLINE_FAILURES: f32 = 600.;
 
 pub fn compact(s: &State, cx: &mut Cx<State>) -> El {
     let palette = Palette::new(s.appearance, cx.system_dark(), cx.window_size());
@@ -113,7 +115,8 @@ impl Palette {
     fn nav(&self, s: &State, page: Page, id: &str, title: &str) -> El {
         let selected = s.page == page
             || (page == Page::Folders && matches!(s.page, Page::TwoWay | Page::ServerOnly));
-        let failed = if page == Page::Activity {
+        // On the page itself, the Failed tab says this.
+        let failed = if page == Page::Activity && !selected {
             s.failures()
         } else {
             0
@@ -143,10 +146,10 @@ impl Palette {
                 )
                 .group_color(self.fg),
             );
-        if failed > 0 {
+        if failed > 0 && self.viewport.0 >= INLINE_FAILURES {
             item = item
                 .gap(6.)
-                .child(txt(failed.to_string(), 13., 600., self.trouble));
+                .child(txt(format!("{failed} failed"), 13., 500., self.trouble));
         }
         if selected {
             item = item.child(
@@ -238,6 +241,9 @@ impl Palette {
         // Two-way setup places the notice next to its approval controls.
         if !s.error.is_empty() && s.page != Page::TwoWay {
             content = content.child(col().pb(12.).child(self.notice("error", &s.error)));
+        } else if self.viewport.0 < INLINE_FAILURES && s.page != Page::Activity && s.failures() > 0
+        {
+            content = content.child(col().pb(12.).child(self.failures(s.failures())));
         }
         let mut root = col()
             .w_full()

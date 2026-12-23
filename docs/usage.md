@@ -45,7 +45,7 @@ To stop tracking a recording folder, click **Remove** and confirm. This removes 
 | Failed | The row gives the reason. **Retry** tries again now, and Sync does so by itself about every 15 minutes. **Skip** gives up on the recording. |
 | Skipped | **Upload** sends it after all. |
 
-The number next to **Activity** counts failures. The tray shows them too, with a **Review** button that opens the list.
+When something fails, the header says so next to **Activity**. The tray and narrow windows show a **Review** button that opens the list.
 
 **Copy link** appears next to published and unlisted clips here, in **Recent clips** and in the tray. Private drafts don't have it, because their links only work for you.
 

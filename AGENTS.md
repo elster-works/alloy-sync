@@ -143,7 +143,7 @@ To drive the real app from a script, start a debug build with `RUNE_INSPECT_SOCK
 
 Available `--scene` names:
 - Main views: `folders`, `files`, `recent`, `single`, `no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
-- Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed-tray`
+- Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
 - Two-way sync scenes include `two-way`, `two-way-error`, `manage-two-way`, `reconnect-two-way`, `downloads`, `light-downloads`, `server-only`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`

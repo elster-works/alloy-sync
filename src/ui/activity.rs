@@ -389,7 +389,8 @@ impl Palette {
         .child(icon(&ARROW, 14.).color(self.faint))
     }
 
-    /// Failures wait in the main window. The tray only points there.
+    /// Points to the failures from the tray and from windows too narrow to
+    /// mention them in the header.
     pub(super) fn failures(&self, count: usize) -> El {
         row()
             .key("failures")

@@ -1001,8 +1001,22 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         let [accx, _, accw, _] = bounds(&rt, "connection");
         assert!(
             navx + navw <= accx + 0.5 && accx + accw <= width + 0.5,
-            "Header overflow with a failure count at {width}x{height}"
+            "Header overflow on Activity at {width}x{height}"
         );
+        rt.update(|s, _| s.navigate(Page::Folders));
+        rt.frame(1. / 60.);
+        let [navx, _, navw, _] = bounds(&rt, "recent");
+        let [accx, _, accw, _] = bounds(&rt, "connection");
+        assert!(
+            navx + navw <= accx + 0.5 && accw >= 70. && accx + accw <= width + 0.5,
+            "Failures crowd the header at {width}x{height}: {accw}"
+        );
+        assert_eq!(rt.find("review").is_some(), width < 600.);
+        assert_eq!(labels(&rt).iter().any(|t| t == "2 failed"), width >= 600.);
+        rt.update(|s, _| s.navigate(Page::Activity));
+        rt.frame(1. / 60.);
+        assert!(rt.find("review").is_none());
+        assert!(!labels(&rt).iter().any(|t| t == "2 failed"));
         for key in ["tab-done", "activity-search", "retry-all", "retry-0"] {
             let [x, _, w, _] = bounds(&rt, key);
             assert!(

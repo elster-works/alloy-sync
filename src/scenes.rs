@@ -68,6 +68,10 @@ pub(super) const SCENES: &[Scene] = &[
         sample(s);
         s.page = Page::Activity;
     }),
+    ("failed", |s| {
+        sample_activity(s);
+        s.page = Page::Folders;
+    }),
     ("failed-tray", |s| {
         sample_activity(s);
         s.compact = true;
