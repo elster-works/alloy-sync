@@ -283,13 +283,7 @@ impl Palette {
             "Restore",
             ButtonStyle::Secondary,
             move |s, _| {
-                if s.connected
-                    && s.lib.downloads.is_some()
-                    && s.restores.insert(id.clone())
-                    && let Some(worker) = &s.worker
-                {
-                    worker.restore(id.clone());
-                }
+                s.restore_clip(&id);
             },
         )
     }

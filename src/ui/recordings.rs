@@ -1,10 +1,13 @@
 //! The recordings in one folder.
 use super::clips::{amount, clip_time, clip_url, edited_title};
-use super::icons::ARROW;
-use super::primitives::{ButtonStyle, INSET, PAGE_GAP, SLOT, flex, scroll_list, txt};
+use super::primitives::{ButtonStyle, INSET, PAGE_GAP, SLOT, counted, flex, scroll_list, txt};
 use super::{Palette, name};
-use crate::{State, files};
-use rune::{El, col, icon, row};
+use crate::{
+    State,
+    activity::{Outcome, Stage},
+    files,
+};
+use rune::{El, col, row};
 use std::path::Path;
 
 /// Column widths, shared by the labels and the rows under them.
@@ -52,12 +55,35 @@ impl Palette {
         } else {
             heading.child(flex()).child(open_folder)
         };
-        let page = col()
+        let mut page = col()
             .key("recordings")
             .grow(1.)
             .min_h(0.)
             .gap(PAGE_GAP)
             .child(header);
+        let left = if s.connected { s.left_here().len() } else { 0 };
+        if left > 0 {
+            page = page.child(
+                row()
+                    .center_y()
+                    .gap(12.)
+                    .child(
+                        self.hint(format!(
+                            "{} on Funkbild.",
+                            counted(left, "recording isn’t", "recordings aren’t")
+                        ))
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                    )
+                    .child(self.button(
+                        "upload-all",
+                        "Upload all",
+                        ButtonStyle::Secondary,
+                        |s, _| s.uploading_all = true,
+                    )),
+            );
+        }
         if count == 0 {
             return page.child(self.empty(
                 "No recordings here",
@@ -117,8 +143,18 @@ impl Palette {
                 .truncate_middle()
                 .help_when_truncated(&filename),
         );
+        let entry = s.upload_entry(&file.path);
+        let stage = entry.map(|entry| s.stage(entry));
         // The second line only says what the other columns can't.
-        if missing {
+        if let Some(Outcome::Failed(why)) = entry.map(|e| &e.outcome)
+            && stage == Some(Stage::Failed)
+        {
+            words = words.child(
+                txt(why, 12., 400., self.trouble)
+                    .truncate()
+                    .help_when_truncated(why),
+            );
+        } else if missing {
             words = words.child(self.small("No longer on Funkbild").truncate());
         } else if let Some(title) = edited_title(&file.path, clip) {
             words = words.child(self.small(title).truncate());
@@ -171,6 +207,21 @@ impl Palette {
         let state = match remote {
             _ if active.is_some() => words(active.map_or("", |job| job.phase.label()), self.fg),
             None if unknown(s) => words("", self.faint),
+            None if stage == Some(Stage::Queued) => row().w(slot).child(self.pending("Queued")),
+            None if s.connected => {
+                let path = file.path.clone();
+                let (title, style) = if stage == Some(Stage::Failed) {
+                    ("Retry", ButtonStyle::Secondary)
+                } else {
+                    ("Upload", ButtonStyle::Quiet)
+                };
+                row().w(slot).child(self.button(
+                    format!("upload-{i}"),
+                    title,
+                    style,
+                    move |s, _| s.upload(vec![path.clone()]),
+                ))
+            }
             None => words("Not uploaded", self.faint),
             Some(remote) if missing => {
                 if s.reuploads.contains(&remote.id) {
@@ -186,17 +237,7 @@ impl Palette {
             Some(remote) => {
                 let status = Palette::clip_status(meta).unwrap_or("Synced");
                 match clip_url(&s.lib.instance, remote, meta) {
-                    Some(url) => self
-                        .action(format!("remote-{i}"), "Open on Funkbild", move |s, tx| {
-                            if tx.open_url(&url).is_err() {
-                                s.error = "Unable to open Funkbild".into();
-                            }
-                        })
-                        .help("Open on Funkbild")
-                        .w(slot)
-                        .gap(4.)
-                        .child(txt(status, 13., 500., self.fg).min_w(0.).truncate())
-                        .child(icon(&ARROW, 14.).color(self.faint)),
+                    Some(url) => self.open_clip(format!("remote-{i}"), status, url).w(slot),
                     None => words(status, self.muted),
                 }
             }
@@ -208,5 +249,47 @@ impl Palette {
             .center_y()
             .child(local)
             .child(state)
+    }
+    /// A folder can hold years of footage, so say how much before sending it.
+    pub(super) fn upload_all_panel(&self, s: &State) -> El {
+        let left = s.left_here();
+        let size = left.iter().map(|(_, size)| size).sum();
+        self.dialog("upload-all-panel", "Upload every recording here")
+            .anchored_fit("upload-all", rune::Side::Bottom, rune::Align::End, 6.)
+            .modal(true, |s: &mut State| s.uploading_all = false)
+            .w((self.viewport.0 - 24.).clamp(240., 322.))
+            .padding(16.)
+            .gap(6.)
+            .child(txt(
+                format!("Upload {}?", counted(left.len(), "recording", "recordings")),
+                15.,
+                600.,
+                self.fg,
+            ))
+            .child(self.prose(format!(
+                "{} in total. They arrive as private drafts, after anything you record in the meantime.",
+                amount(size)
+            )))
+            .child(
+                row()
+                    .mt(10.)
+                    .gap(8.)
+                    .justify_end()
+                    .child(
+                        self.button("keep-local", "Cancel", ButtonStyle::Quiet, |s, _| {
+                            s.uploading_all = false
+                        }),
+                    )
+                    .child(self.button(
+                        "confirm-upload-all",
+                        "Upload",
+                        ButtonStyle::Primary,
+                        |s, _| {
+                            s.uploading_all = false;
+                            let paths = s.left_here().into_iter().map(|(path, _)| path);
+                            s.upload(paths.collect());
+                        },
+                    )),
+            )
     }
 }

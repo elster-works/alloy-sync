@@ -38,8 +38,23 @@ pub struct Library {
     /// ID so an incremental or full listing can't recreate a removed original.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired: BTreeSet<String>,
+    /// Recordings that stay off Funkbild until someone uploads them by hand.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped: BTreeMap<PathBuf, Skip>,
+    /// Recordings to upload whether or not their folder does.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub requested: BTreeSet<PathBuf>,
     #[serde(default)]
     pub metadata: crate::recent::Cache,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Skip {
+    pub stamp: Stamp,
+    pub at: SystemTime,
+    /// It was in the folder before Upload was turned on. Nobody chose to
+    /// skip it, so it has no place in Activity.
+    #[serde(default)]
+    pub existing: bool,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct OriginalInfo {
@@ -170,6 +185,8 @@ impl Library {
         if self.roots.remove(root) {
             self.paused.remove(root);
             self.rules.retain(|p, _| !p.starts_with(root));
+            self.skipped.retain(|p, _| !p.starts_with(root));
+            self.requested.retain(|p| !p.starts_with(root));
             self.stop_if_empty();
         }
     }
@@ -187,16 +204,109 @@ impl Library {
             self.stop_if_empty();
         }
     }
+    /// Turning a folder on uploads what gets recorded from then on. Years of
+    /// older recordings only follow when someone asks for them.
+    pub fn keep_existing(&mut self, dir: &Path, scan: &Scan) {
+        self.skipped
+            .retain(|p, skip| !skip.existing || p.parent() != Some(dir));
+        if !self.rules.get(dir).is_some_and(|r| r.enabled) {
+            return;
+        }
+        for (path, &stamp) in &scan.clips {
+            if path.parent() == Some(dir)
+                && !self.synced(path, stamp)
+                && !self.requested.contains(path)
+                && self.skipped.get(path).is_none_or(|s| s.stamp != stamp)
+            {
+                let at = SystemTime::now();
+                self.skipped.insert(
+                    path.clone(),
+                    Skip {
+                        stamp,
+                        at,
+                        existing: true,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Upload one recording, even from a folder that is off or paused.
+    pub fn request(&mut self, path: PathBuf, scan: &Scan) -> bool {
+        let Some(&stamp) = scan.clips.get(&path) else {
+            return false;
+        };
+        if self.synced(&path, stamp) || !self.roots.iter().any(|r| path.starts_with(r)) {
+            return false;
+        }
+        self.skipped.remove(&path);
+        self.requested.insert(path);
+        true
+    }
+
+    /// Leave a recording alone. Parts that already arrived stay checkpointed,
+    /// so a later upload carries on from there.
+    pub fn skip(&mut self, path: PathBuf, scan: &Scan) {
+        self.requested.remove(&path);
+        if let Some(&stamp) = scan.clips.get(&path)
+            && !self.synced(&path, stamp)
+        {
+            let at = SystemTime::now();
+            self.skipped.insert(
+                path,
+                Skip {
+                    stamp,
+                    at,
+                    existing: false,
+                },
+            );
+        }
+    }
+
+    /// Forget choices about recordings that are gone. A folder on a drive that
+    /// is disconnected keeps them.
+    pub fn prune(&mut self, scan: &Scan) -> bool {
+        let count = self.skipped.len() + self.requested.len();
+        let roots = &self.roots;
+        let kept = |p: &Path| {
+            scan.clips.contains_key(p)
+                || !p
+                    .ancestors()
+                    .any(|dir| roots.contains(dir) && scan.folders.contains_key(dir))
+        };
+        self.skipped.retain(|p, _| kept(p));
+        self.requested.retain(|p| kept(p));
+        count != self.skipped.len() + self.requested.len()
+    }
+
+    pub fn synced(&self, path: &Path, stamp: Stamp) -> bool {
+        self.uploads
+            .get(path)
+            .is_some_and(|r| r.stamp == stamp && r.synced.is_some())
+    }
+
+    /// Whether this version of a recording should go to Funkbild.
+    fn wants(&self, path: &Path, stamp: Stamp) -> bool {
+        !self.synced(path, stamp)
+            && (self.requested.contains(path)
+                || self.active(path.parent().unwrap())
+                    && self.skipped.get(path).is_none_or(|s| s.stamp != stamp))
+    }
+
     pub fn stop_if_empty(&mut self) {
         if !self.has_folders() {
             self.running = false;
         }
     }
     pub fn has_folders(&self) -> bool {
-        self.downloads.is_some() || self.rules.values().any(|r| r.enabled)
+        self.downloads.is_some()
+            || !self.requested.is_empty()
+            || self.rules.values().any(|r| r.enabled)
     }
     pub fn has_active_folder(&self) -> bool {
-        self.downloads.is_some() || self.rules.keys().any(|dir| self.active(dir))
+        self.downloads.is_some()
+            || !self.requested.is_empty()
+            || self.rules.keys().any(|dir| self.active(dir))
     }
     pub fn active(&self, dir: &Path) -> bool {
         !self
@@ -261,6 +371,8 @@ impl Library {
             }
         }
         record.synced = Some(SystemTime::now());
+        self.skipped.remove(&path);
+        self.requested.remove(&path);
         self.track(path, record);
     }
 
@@ -373,20 +485,18 @@ impl Scan {
         &'a self,
         lib: &'a Library,
     ) -> impl Iterator<Item = (&'a PathBuf, &'a Stamp)> {
-        self.clips.iter().filter(|(p, s)| {
-            lib.active(p.parent().unwrap())
-                && !lib
-                    .uploads
-                    .get(*p)
-                    .is_some_and(|r| r.stamp == **s && r.synced.is_some())
-        })
+        self.clips.iter().filter(|(p, s)| lib.wants(p, **s))
     }
 
+    /// Recordings that stopped growing, newest first. What someone just
+    /// recorded goes out ahead of a backlog.
     pub fn ready(&self, old: &Self, lib: &Library) -> Vec<PathBuf> {
-        self.awaiting_upload(lib)
+        let mut ready: Vec<_> = self
+            .awaiting_upload(lib)
             .filter(|(p, s)| old.clips.get(*p) == Some(*s))
-            .map(|(p, _)| p.clone())
-            .collect()
+            .collect();
+        ready.sort_by_key(|(_, s)| std::cmp::Reverse(s.modified));
+        ready.into_iter().map(|(p, _)| p.clone()).collect()
     }
 }
 #[cfg(test)]
@@ -478,6 +588,57 @@ mod tests {
         assert_eq!(saved.account, lib.account);
         assert!(saved.roots.contains(&root) && saved.rules[&root].enabled);
         assert!(saved.uploads.get(&file) == Some(&record));
+        Ok(())
+    }
+
+    #[test]
+    fn turning_a_folder_on_leaves_older_recordings_until_someone_asks() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?.join("Clips");
+        fs::create_dir(&root)?;
+        let [old, fresh, unsure] =
+            ["old", "fresh", "unsure"].map(|n| root.join(n).with_extension("mp4"));
+        fs::write(&old, "old")?;
+        fs::write(&unsure, "still recor")?;
+        let mut lib = Library::default();
+        lib.add(root.clone())?;
+        let before = Scan::read(&root)?;
+        lib.toggle(root.clone());
+        lib.keep_existing(&root, &before);
+        assert!(before.ready(&before, &lib).is_empty());
+
+        // A recording in progress counts as new once it finishes.
+        fs::write(&fresh, "fresh")?;
+        fs::write(&unsure, "still recording")?;
+        let scan = Scan::read(&root)?;
+        let ready: BTreeSet<_> = scan.ready(&scan, &lib).into_iter().collect();
+        assert_eq!(ready, [fresh.clone(), unsure.clone()].into());
+
+        // Explicit choices survive a restart and win over the folder's switch.
+        assert!(lib.request(old.clone(), &scan));
+        lib.skip(fresh.clone(), &scan);
+        lib.toggle(root.clone());
+        lib.keep_existing(&root, &scan);
+        let db = tmp.path().join("library.json");
+        lib.save(&db)?;
+        let mut lib = Library::load(&db)?;
+        assert_eq!(scan.ready(&scan, &lib), std::slice::from_ref(&old));
+        assert!(lib.has_active_folder());
+        lib.toggle(root.clone());
+        lib.keep_existing(&root, &scan);
+        assert_eq!(scan.ready(&scan, &lib), std::slice::from_ref(&old));
+        assert!(!lib.skipped[&fresh].existing && lib.skipped[&unsure].existing);
+
+        lib.finish(old.clone(), Record::fresh(stamp(&old)?), None);
+        assert!(lib.requested.is_empty() && scan.ready(&scan, &lib).is_empty());
+        assert!(!lib.request(old, &scan));
+        assert!(!lib.request(tmp.path().join("elsewhere.mp4"), &scan));
+
+        // An unplugged drive keeps the choice. A deleted recording drops it.
+        assert!(!lib.prune(&Scan::default()));
+        fs::remove_file(&fresh)?;
+        assert!(lib.prune(&Scan::read(&root)?));
+        assert!(!lib.skipped.contains_key(&fresh));
         Ok(())
     }
 

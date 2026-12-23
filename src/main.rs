@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod activity;
 mod api;
 mod downloads;
 mod files;
@@ -30,6 +31,7 @@ const ID: &str = "app.funkbild.Sync";
 enum Page {
     #[default]
     Folders,
+    Activity,
     Recent,
     TwoWay,
     ServerOnly,
@@ -56,6 +58,12 @@ struct State {
     restore_page: usize,
     previews: Option<files::Previews>,
     recent: Vec<recent::Recent>,
+    activity: Vec<activity::Entry>,
+    filter: activity::Filter,
+    /// The clip whose link was copied last, while the button says so.
+    copied: Option<String>,
+    /// Asking before a whole folder uploads.
+    uploading_all: bool,
     monitor: Option<recent::Monitor>,
     metadata: recent::Cache,
     progress: Option<transfer::Progress>,
@@ -232,6 +240,7 @@ impl State {
     fn navigate(&mut self, page: Page) {
         self.account_open = false;
         self.removing = None;
+        self.uploading_all = false;
         self.download_target = None;
         self.restore_page = 0;
         self.page = page;
@@ -304,10 +313,11 @@ fn main() {
     let mut app = App::new(AppSpec::<State> {
         setup: Some(|s, wake| s.images = Some(rune::ImageCache::new(wake))),
         poll: Some(|s, _, _| {
-            s.connected
-                && s.picker.is_some()
-                && s.games.sender.is_some()
-                && s.games.search(&s.query.text, false)
+            s.follow_search()
+                || s.connected
+                    && s.picker.is_some()
+                    && s.games.sender.is_some()
+                    && s.games.search(&s.query.text, false)
         }),
         // Fontsource's variable face has "ExtraLight" in its internal family name.
         families: ("Mona Sans ExtraLight, Inter", "ui-monospace"),

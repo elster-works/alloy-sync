@@ -67,8 +67,8 @@ To install the app and its desktop launcher, run `nix profile add github:elster-
 ### Sign in and pick folders
 
 1. Enter your server address, click **Continue in browser**, and approve **Funkbild Sync**. Default sign-in uses PKCE and asks only for `clips:upload_draft`, never publish or delete access. Sync saves the token in Windows Credential Manager, the macOS Keychain, or your Linux Secret Service keyring.
-2. Choose a recording folder and turn on **Upload** for the folders you want on Funkbild. Every switch starts off and covers **existing and new MP4s** in that folder. Subfolders have their own switches, so you can upload game folders and keep Desktop recordings local. You can link any folder to a game in Funkbild or SteamGridDB to tag future uploads.
-3. Press the play button at the bottom of the window and open **Recent clips** to check your drafts. Only you and your instance admins can see them until you change visibility in Funkbild.
+2. Choose a recording folder and turn on **Upload** for the folders you want on Funkbild. Every switch starts off and covers **new MP4s** in that folder. Open the folder to upload older recordings one by one or all at once. Subfolders have their own switches, so you can upload game folders and keep Desktop recordings local. You can link any folder to a game in Funkbild or SteamGridDB to tag future uploads.
+3. Press the play button at the bottom of the window and follow your uploads under **Activity**. Only you and your instance admins can see them until you change visibility in Funkbild.
 
 Sync waits until a recording stops growing before uploading it. Before sending, Sync hashes each MP4 with SHA-256 so Funkbild deduplicates matching uploads for your account, even after a rename.
 
@@ -86,7 +86,7 @@ Click **Restore** to download a missing original to your download folder when tw
 
 ## Help and development
 
-- [User guide](docs/usage.md) covers game links, permissions, the tray, paused folders, interrupted transfers, and troubleshooting.
+- [User guide](docs/usage.md) covers game links, failed uploads, permissions, the tray, paused folders, interrupted transfers, and troubleshooting.
 - Open an [issue](https://github.com/elster-works/funkbild-sync/issues/new/choose) to report a bug or suggest a feature. Report security issues privately through the [security policy](.github/SECURITY.md).
 - [Contributing](.github/CONTRIBUTING.md) explains how to build, test, and package Funkbild Sync.
 

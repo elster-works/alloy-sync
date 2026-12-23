@@ -173,6 +173,21 @@ pub fn transient(e: &anyhow::Error) -> bool {
     // Blocking reqwest exposes a connection dropped mid-body as an I/O error.
     e.is::<reqwest::Error>() || e.is::<std::io::Error>()
 }
+/// Nothing answered, so every other request would fail the same way.
+pub fn unreachable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_connect)
+}
+/// What went wrong, without the request details `reqwest` puts in its errors.
+pub fn reason(e: &anyhow::Error) -> String {
+    let text = e.to_string();
+    match e.downcast_ref::<reqwest::Error>() {
+        Some(request) if request.to_string() == text => {
+            "The connection to Funkbild dropped.".into()
+        }
+        _ => text,
+    }
+}
 pub fn not_found(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Rejection>()
         .is_some_and(|r| r.status == StatusCode::NOT_FOUND)
@@ -499,11 +514,11 @@ fn confirm(record: &mut Record, clip: &Value) -> Result<()> {
     Ok(())
 }
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::device::origin;
     use super::*;
     use std::sync::Arc;
-    pub(super) fn test_api() -> (Api, tiny_http::Server) {
+    pub fn test_api() -> (Api, tiny_http::Server) {
         let fixture = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let api = Api {
             client: client().unwrap(),

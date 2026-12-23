@@ -51,6 +51,36 @@ pub(super) const SCENES: &[Scene] = &[
             rate: 1_000_000.,
         });
     }),
+    ("activity", sample_activity),
+    ("light-activity", |s| {
+        sample_activity(s);
+        s.appearance = ColorScheme::Light;
+    }),
+    ("activity-failed", |s| {
+        sample_activity(s);
+        s.show_tab(activity::Tab::Failed);
+    }),
+    ("activity-search", |s| {
+        sample_activity(s);
+        s.filter.query = TextEdit::new("nothing like this");
+    }),
+    ("no-activity", |s| {
+        sample(s);
+        s.page = Page::Activity;
+    }),
+    ("failed", |s| {
+        sample_activity(s);
+        s.page = Page::Folders;
+    }),
+    ("failed-tray", |s| {
+        sample_activity(s);
+        s.compact = true;
+        s.progress = None;
+    }),
+    ("upload-all", |s| {
+        sample_files(s);
+        s.uploading_all = true;
+    }),
     ("folders", sample),
     ("files", sample_files),
     ("recent", |s| sample_metadata(s, false)),
@@ -432,4 +462,75 @@ pub(super) fn sample_files(s: &mut State) {
         show_frame(s, video, &path, stamp);
     }
     s.browse(Some(folder), 0);
+}
+
+/// One row for every way a transfer can stand.
+pub(super) fn sample_activity(s: &mut State) {
+    use activity::{Entry, Outcome};
+    sample_files(s);
+    s.browse(None, 0);
+    s.page = Page::Activity;
+    let root = s.lib.roots.first().unwrap().clone();
+    let row = |path: &str, mb: u64, outcome: Outcome| Entry {
+        path: root.join(path),
+        stamp: Stamp {
+            size: mb * 1_000_000,
+            modified: SystemTime::UNIX_EPOCH,
+        },
+        at: None,
+        remote: None,
+        download: false,
+        outcome,
+    };
+    s.activity = vec![
+        Entry {
+            at: Some(SystemTime::now() - std::time::Duration::from_secs(900)),
+            ..row(
+                "Apex Legends/Apex Legends - 2026-12-15 19-20-11.mp4",
+                2_410,
+                Outcome::Failed(
+                    "Not enough space on Funkbild (49 GiB of 50 GiB used). Free up space or contact an admin.".into(),
+                ),
+            )
+        },
+        Entry {
+            at: Some(SystemTime::now() - std::time::Duration::from_secs(1000)),
+            ..row(
+                "Elden Ring/Malenia.mp4",
+                640,
+                Outcome::Failed("Recording changed during upload".into()),
+            )
+        },
+        row("Counter-Strike 2/Retake on B.mp4", 723, Outcome::Queued(None)),
+        row("Counter-Strike 2/Warmup.mp4", 240, Outcome::Queued(None)),
+        row(
+            "Apex Legends/Third party.mp4",
+            318,
+            Outcome::Queued(Some("Funkbild is temporarily unavailable.".into())),
+        ),
+        Entry {
+            at: Some(SystemTime::now() - std::time::Duration::from_secs(120)),
+            ..row("Elden Ring/Menu.mp4", 3_050, Outcome::Skipped)
+        },
+    ];
+    for (i, recent) in s.recent.iter().enumerate() {
+        s.activity.push(Entry {
+            path: recent.path.clone(),
+            stamp: recent.stamp,
+            at: Some(recent.synced),
+            remote: Some(recent::Remote {
+                id: recent.remote.id.clone(),
+                slug: None,
+            }),
+            download: i == 3,
+            outcome: Outcome::Done,
+        });
+    }
+    s.progress = Some(transfer::Progress {
+        path: root.join("Counter-Strike 2/Retake on B.mp4"),
+        total: 723_000_000,
+        done: 288_415_232,
+        phase: transfer::Phase::Uploading,
+        rate: 4_250_000.,
+    });
 }

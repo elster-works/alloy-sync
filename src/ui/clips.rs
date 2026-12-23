@@ -86,6 +86,22 @@ pub(super) fn clip_url(
     Some(url.into())
 }
 
+impl State {
+    /// A link to a private draft only works for its owner.
+    pub(super) fn shareable(&self, id: &str) -> bool {
+        self.metadata.get(id).is_some_and(|m| {
+            !m.unavailable
+                && m.clip.as_ref().is_some_and(|clip| {
+                    clip.status != recent::Status::Failed
+                        && matches!(
+                            clip.privacy,
+                            recent::Privacy::Public | recent::Privacy::Unlisted
+                        )
+                })
+        })
+    }
+}
+
 impl Palette {
     /// Where a clip stands on Funkbild, or nothing until its details load.
     pub(super) fn clip_status(meta: Option<&recent::Metadata>) -> Option<&'static str> {
@@ -94,6 +110,17 @@ impl Palette {
             return Some("No longer on Funkbild");
         }
         meta.clip.as_ref().map(recent::Clip::label)
+    }
+
+    pub(super) fn copy_link(&self, s: &State, key: String, id: &str, url: String) -> El {
+        let copied = s.copied.as_deref() == Some(id);
+        let id = id.to_owned();
+        self.button(
+            key,
+            if copied { "Copied" } else { "Copy link" },
+            ButtonStyle::Quiet,
+            move |s, tx| s.copy_link(&id, &url, tx),
+        )
     }
 
     pub(super) fn reupload(&self, i: usize, path: &Path, id: &str) -> El {

@@ -1,0 +1,10 @@
+{
+  "events": [
+    {"t": 0.05, "type": "tap", "key": "skip-2", "hold": 0.04},
+    {"t": 0.20, "type": "tap", "key": "tab-failed", "hold": 0.04},
+    {"t": 0.35, "type": "tap", "key": "retry-all", "hold": 0.04},
+    {"t": 0.50, "type": "tap", "key": "tab-done", "hold": 0.04},
+    {"t": 0.65, "type": "tap", "key": "activity-search", "hold": 0.04},
+    {"t": 0.80, "type": "type", "text": "mirage"}
+  ]
+}
