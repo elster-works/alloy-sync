@@ -1,4 +1,4 @@
-// Injected into Alloy's uploadsapi tests via go test -overlay.
+// Injected into Funkbild's uploadsapi tests via go test -overlay.
 // All files, cookies and database rows belong to the isolated Go fixture.
 package uploadsapi
 
@@ -9,20 +9,20 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/zekurio/alloy/server/internal/accounts"
-	"github.com/zekurio/alloy/server/internal/api/clipsapi"
-	"github.com/zekurio/alloy/server/internal/api/discoveryapi"
-	"github.com/zekurio/alloy/server/internal/api/meapi"
-	"github.com/zekurio/alloy/server/internal/api/mediaapi"
-	"github.com/zekurio/alloy/server/internal/auth"
-	"github.com/zekurio/alloy/server/internal/clips"
-	"github.com/zekurio/alloy/server/internal/games"
-	"github.com/zekurio/alloy/server/internal/games/gamestest"
-	"github.com/zekurio/alloy/server/internal/httpx"
-	"github.com/zekurio/alloy/server/internal/identity"
-	"github.com/zekurio/alloy/server/internal/logx"
-	"github.com/zekurio/alloy/server/internal/storage"
-	"github.com/zekurio/alloy/server/internal/testutil"
+	"github.com/elster-works/funkbild/server/internal/accounts"
+	"github.com/elster-works/funkbild/server/internal/api/clipsapi"
+	"github.com/elster-works/funkbild/server/internal/api/discoveryapi"
+	"github.com/elster-works/funkbild/server/internal/api/meapi"
+	"github.com/elster-works/funkbild/server/internal/api/mediaapi"
+	"github.com/elster-works/funkbild/server/internal/auth"
+	"github.com/elster-works/funkbild/server/internal/clips"
+	"github.com/elster-works/funkbild/server/internal/games"
+	"github.com/elster-works/funkbild/server/internal/games/gamestest"
+	"github.com/elster-works/funkbild/server/internal/httpx"
+	"github.com/elster-works/funkbild/server/internal/identity"
+	"github.com/elster-works/funkbild/server/internal/logx"
+	"github.com/elster-works/funkbild/server/internal/storage"
+	"github.com/elster-works/funkbild/server/internal/testutil"
 )
 
 func TestRuneSync(t *testing.T) {
@@ -34,13 +34,12 @@ func TestRuneSync(t *testing.T) {
 	f.setQuota(user.ID, file.Size())
 	token := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)
-        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:upload_draft'], 'Alloy Sync')`,
+        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:upload_draft'], 'Funkbild Sync')`,
 		auth.HashToken(token), user.ID)
 	twoWay := auth.RandomToken(32)
 	f.Exec(`insert into auth_session (token_hash, user_id, expires_at, client_kind, permissions, device_name)
-        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:read','clips:upload_draft'], 'Alloy Sync')`,
+        values ($1, $2, now() + interval '1 day', 'device', ARRAY['clips:read','clips:upload_draft'], 'Funkbild Sync')`,
 		auth.HashToken(twoWay), user.ID)
-	f.Exec("insert into game (source, name, slug) values ('custom', 'Test Game', 'test-game')")
 	sessions := testutil.Sessions(f.Pool)
 	fake := gamestest.NewSteamGridDB(t)
 	fake.Data("/search/autocomplete/CONTROL%20Resonant", `[{"id":5512140,"name":"CONTROL Resonant","types":["game"],"verified":true}]`)
@@ -119,7 +118,7 @@ func TestRuneSync(t *testing.T) {
 	mux.Handle("/", f.Handler)
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	cmd := exec.Command(os.Getenv("SYNC_TEST_BINARY"), "--ignored", "--exact", "api::tests::alloy_fixture")
+	cmd := exec.Command(os.Getenv("SYNC_TEST_BINARY"), "--ignored", "--exact", "api::tests::server_fixture")
 	cmd.Env = append(os.Environ(), "SYNC_TEST_URL="+server.URL, "SYNC_TEST_TOKEN="+token,
 		"SYNC_TEST_FILE="+path, "SYNC_TEST_TWO_WAY="+twoWay, "SYNC_TEST_USER="+user.ID)
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -10,12 +10,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "Alloy"
-            VALUE "FileDescription", "Alloy Sync"
+            VALUE "CompanyName", "Funkbild"
+            VALUE "FileDescription", "Funkbild Sync"
             VALUE "FileVersion", APP_VERSION
-            VALUE "InternalName", "alloy-sync"
-            VALUE "OriginalFilename", "alloy-sync.exe"
-            VALUE "ProductName", "Alloy Sync"
+            VALUE "InternalName", "funkbild-sync"
+            VALUE "OriginalFilename", "funkbild-sync.exe"
+            VALUE "ProductName", "Funkbild Sync"
             VALUE "ProductVersion", APP_VERSION
         END
     END

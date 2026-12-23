@@ -46,7 +46,7 @@ impl Item {
     fn original(self, owner: &str) -> Result<Option<Original>> {
         ensure!(
             self.author_id == owner,
-            "Alloy returned a different account’s clip"
+            "Funkbild returned a different account’s clip"
         );
         if self.media_kind != "video"
             || self.clip.status != Status::Ready
@@ -86,7 +86,7 @@ impl Api {
     fn require_read(&self) -> Result<()> {
         ensure!(
             self.access == Access::TwoWay,
-            "Enable two-way sync to download clips"
+            "Turn on two-way sync to download clips"
         );
         Ok(())
     }
@@ -109,7 +109,7 @@ impl Api {
             req = req.query(&[("cursor", cursor)]);
         }
         let page: Page =
-            serde_json::from_value(get_json(req)?).context("Invalid Alloy clip list")?;
+            serde_json::from_value(get_json(req)?).context("Invalid Funkbild clip list")?;
         let mut newest = None;
         let mut items = Vec::new();
         for item in page.items {
@@ -177,7 +177,7 @@ impl Api {
                 .and_then(|v| v.split(';').next());
             ensure!(
                 mime == Some("video/mp4") && response.content_length() == Some(source.size - done),
-                "Alloy returned an unexpected original type or size"
+                "Funkbild returned an unexpected original type or size"
             );
             if let Some(ref previous) = tag {
                 let range = format!("bytes {done}-{}/{}", source.size - 1, source.size);

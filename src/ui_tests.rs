@@ -10,6 +10,20 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(1. / 60.);
 }
 
+/// Scrolls the page until the control is clear of the bar at the bottom.
+fn scroll_to(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+        let (_, bottom) = rt.find("bar").expect("Missing bar");
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        if y < bottom - 60. {
+            return;
+        }
+        rt.wheel(x, 200., -40.);
+    }
+    panic!("Could not scroll to {key}");
+}
+
 fn keyboard_activate(rt: &mut Runtime<State>, target: &str) {
     rt.frame(0.);
     let press = |rt: &mut Runtime<State>, key| {
@@ -56,14 +70,14 @@ fn download_countdown_stops_after_the_last_second() {
     let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
     rt.frame(0.);
     let active = labels(&rt);
-    assert!(active.iter().any(|t| t == "1.0 MB/s · 1s left"));
+    assert!(active.iter().any(|t| t == "1s left at 1.0 MB/s"));
     assert!(active.iter().any(|t| t == "98%"));
     rt.update(|s, _| s.progress.as_mut().unwrap().done = 10_000_000);
     rt.frame(1. / 60.);
     let complete = labels(&rt);
     assert!(complete.iter().any(|t| t == "100%"));
     assert!(
-        !complete.iter().any(|t| t.ends_with(" left")),
+        !complete.iter().any(|t| t.contains(" left")),
         "{complete:?}"
     );
 }
@@ -92,6 +106,10 @@ fn catalog_selection_requests_resolution_before_changing_a_link() {
         ]))
         .unwrap();
     });
+    // A row takes presses once it starts to fade in.
+    for _ in 0..6 {
+        rt.frame(1. / 60.);
+    }
     tap(&mut rt, "result-0");
     assert!(matches!(
         rx.try_recv(),
@@ -161,7 +179,7 @@ fn storage_updates_keep_account_actions_in_place() {
         assert!(rt.find("quota").is_none());
         assert_eq!(rt.find("disconnect"), Some(position));
     }
-    tap(&mut rt, "open-alloy");
+    tap(&mut rt, "open-server");
     assert_eq!(rt.take_url_requests(), [rt.state.lib.instance.clone()]);
     assert!(!rt.state.account_open);
 }
@@ -173,7 +191,7 @@ fn reconnect_uses_the_displayed_server_from_the_window_and_tray() {
         scenes::reconnect(&mut state);
         state.compact = compact;
         state.page = Page::Recent;
-        state.lib.instance = "https://a-long-server-name-for-alloy.example.com".into();
+        state.lib.instance = "https://a-long-server-name-for-funkbild.example.com".into();
         // A dismissed server edit must not redirect a one-click sign-in.
         state.url = TextEdit::new("https://different.example.org");
         let mut rt = Runtime::new(
@@ -207,7 +225,7 @@ fn expired_two_way_sessions_can_reconnect_without_read_access() {
     let mut state = State::default();
     scenes::reconnect(&mut state);
     state.account_open = true;
-    state.lib.downloads = Some("/home/player/Videos/Alloy".into());
+    state.lib.downloads = Some("/home/player/Videos/Funkbild".into());
     let mut rt = Runtime::new(
         state,
         ui::view,
@@ -257,20 +275,43 @@ fn clicks_around_the_text_focus_the_whole_field() {
 }
 
 #[test]
-fn first_run_sign_in_keeps_the_retry_form_clear_of_folder_controls() {
+fn first_run_asks_for_a_server_before_showing_anything_else() {
     let mut rt = Runtime::new(State::default(), ui::view, (760., 500.), Env::default());
-    tap(&mut rt, "connection");
+    rt.frame(0.);
+    for key in ["folders", "recent", "connection", "choose", "bar"] {
+        assert!(rt.find(key).is_none(), "{key}");
+    }
+    rt.update(|s, _| s.url = TextEdit::new("https://clips.example.org"));
+    tap(&mut rt, "login");
+    assert_eq!(rt.state.sign_in, Some(api::SignIn::Checking));
+    assert!(rt.find("url").is_none() && rt.find("cancel").is_some());
+    // The worker reports a failure this way. The address stays for a retry.
     rt.update(|s, _| {
-        s.url = TextEdit::new("https://clips.example.org");
-        s.login_error = Some("No Alloy server answered at that address.".into());
+        s.sign_in = None;
+        s.account_open = true;
+        s.login_error = Some("No Funkbild server answered at that address.".into());
     });
     rt.frame(1. / 60.);
     assert!(rt.find("login-error").is_some() && rt.find("login").is_some());
-    assert!(rt.find("choose").is_none());
-    tap(&mut rt, "close-sign-in");
-    assert!(rt.find("choose").is_some());
-    tap(&mut rt, "connection");
     assert_eq!(rt.state.url.text, "https://clips.example.org");
+    rt.update(|s, _| {
+        s.connected = true;
+        s.account_open = false;
+        s.lib.instance = "https://clips.example.org".into();
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.find("url").is_none() && rt.find("choose").is_some());
+}
+
+#[test]
+fn a_saved_account_skips_the_first_run_page() {
+    let mut state = State::default();
+    state.lib.instance = "https://clips.example.org".into();
+    state.lib.signed_in = true;
+    let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
+    rt.frame(0.);
+    assert!(rt.find("welcome").is_none() && rt.find("folders").is_some());
+    assert!(labels(&rt).iter().any(|t| t == "Connecting"));
 }
 
 #[test]
@@ -284,8 +325,10 @@ fn first_launch_and_pending_restore_do_not_offer_another_sign_in() {
 
 #[test]
 fn account_menu_preserves_the_page_and_pending_approval() {
+    let mut state = State::default();
+    scenes::reconnect(&mut state);
     let mut rt = Runtime::new(
-        State::default(),
+        state,
         ui::view,
         FULL,
         Env {
@@ -349,7 +392,7 @@ fn folder_controls_preserve_choices_and_confirm_removal() {
     assert_eq!(rt.state.recent.len(), 3);
 }
 #[test]
-fn recent_clips_and_tray_show_alloy_dates_after_a_download() {
+fn recent_clips_and_tray_show_server_dates_after_a_download() {
     for (compact, size) in [(false, (760., 500.)), (true, SMALL)] {
         let mut state = State::default();
         sample_files(&mut state);
@@ -368,7 +411,7 @@ fn recent_clips_and_tray_show_alloy_dates_after_a_download() {
             if element
                 .text
                 .as_deref()
-                .is_some_and(|t| t.starts_with(" · "))
+                .is_some_and(|t| t.ends_with(", 2021") || t.ends_with(", 2022"))
             {
                 assert!(!element.text_cut, "Clipped date {:?}", element.text);
             }
@@ -420,10 +463,10 @@ fn two_way_is_opt_in_and_sync_works_with_just_a_download_folder() {
         },
     );
     tap(&mut rt, "two-way");
-    assert!(!labels(&rt).iter().any(|t| t == "Enabled"));
+    assert!(!labels(&rt).iter().any(|t| t == "On"));
     assert!(rt.find("choose-downloads").is_some());
     assert!(rt.find("enable-downloads").is_none());
-    let dir = PathBuf::from("/home/player/Downloads/Alloy");
+    let dir = PathBuf::from("/home/player/Downloads/Funkbild");
     rt.update(|s, _| {
         s.download_target = Some(dir.clone());
         s.error = "Sign-in declined. Upload-only access is unchanged.".into();
@@ -450,7 +493,7 @@ fn two_way_is_opt_in_and_sync_works_with_just_a_download_folder() {
     assert_eq!(rt.take_path_requests()[0].path, dir);
     tap(&mut rt, "back-folders");
     tap(&mut rt, "manage-downloads");
-    assert!(labels(&rt).iter().any(|t| t == "Enabled"));
+    assert!(labels(&rt).iter().any(|t| t == "On"));
     rt.update(|s, _| s.sign_in = Some(api::SignIn::Approving));
     tap(&mut rt, "cancel-access");
     assert!(rt.state.lib.downloads.is_some() && rt.state.lib.running);
@@ -462,9 +505,9 @@ fn two_way_is_opt_in_and_sync_works_with_just_a_download_folder() {
 fn restore_pages_drop_missing_pairs_and_recover_when_the_last_page_disappears() {
     let mut state = State::default();
     sample_downloads(&mut state);
-    let sample = state.on_alloy[0].clone();
+    let sample = state.server_only[0].clone();
     for _ in 0..files::PAGE_SIZE {
-        state.on_alloy.push(api::Original {
+        state.server_only.push(api::Original {
             id: uuid::Uuid::new_v4(),
             ..sample.clone()
         });
@@ -478,12 +521,12 @@ fn restore_pages_drop_missing_pairs_and_recover_when_the_last_page_disappears() 
             scale: 1.,
         },
     );
-    tap(&mut rt, "on-alloy");
+    tap(&mut rt, "server-only");
     assert_eq!(rt.state.visible_originals().len(), files::PAGE_SIZE);
     tap(&mut rt, "next");
     assert_eq!(rt.state.visible_originals().len(), 1);
     let last = rt.state.visible_originals()[0].id.to_string();
-    tap(&mut rt, "alloy-0");
+    tap(&mut rt, "original-0");
     assert!(rt.take_url_requests()[0].ends_with(&last));
     rt.update(move |s, _| {
         s.metadata.insert(
@@ -500,15 +543,11 @@ fn restore_pages_drop_missing_pairs_and_recover_when_the_last_page_disappears() 
     assert_eq!(rt.state.visible_originals().len(), files::PAGE_SIZE);
     assert!(rt.find("next").is_none());
     rt.update(|s, _| {
-        s.on_alloy.clear();
+        s.server_only.clear();
         s.pending_downloads = 2;
     });
     rt.frame(0.);
-    assert!(
-        labels(&rt)
-            .iter()
-            .any(|text| text == "No missing recordings to restore")
-    );
+    assert!(labels(&rt).iter().any(|text| text == "Nothing to restore"));
     tap(&mut rt, "show-downloads");
     assert_eq!(rt.state.folder, rt.state.lib.downloads);
 }
@@ -527,14 +566,11 @@ fn restores_are_explicit_and_never_switch_on_automatic_transfers() {
             scale: 1.,
         },
     );
-    tap(&mut rt, "on-alloy");
+    tap(&mut rt, "server-only");
     let details = labels(&rt);
     assert!(details.iter().any(|t| t == "Counter-Strike 2"));
-    assert!(
-        details
-            .iter()
-            .any(|t| t.starts_with("Unlisted · 540.0 MB · ") && t.ends_with(", 2021"))
-    );
+    assert!(details.iter().any(|t| t == "540 MB"));
+    assert!(details.iter().any(|t| t.ends_with(", 2021")));
     tap(&mut rt, "restore-0");
     assert!(
         rt.state
@@ -547,6 +583,7 @@ fn restores_are_explicit_and_never_switch_on_automatic_transfers() {
     assert!(rt.find("restore-0").is_none());
     assert!(rt.find("restore-1").is_none());
     assert!(rt.find("reupload-4").is_some());
+    scroll_to(&mut rt, "restore-3");
     tap(&mut rt, "restore-3");
     assert!(rt.state.restores.contains("3"));
     assert!(!rt.state.lib.running);
@@ -612,7 +649,14 @@ fn tray_keeps_the_full_window_button_usable_during_downloads_and_errors() {
         .find(|e| e.key.as_deref() == Some("full"))
         .unwrap()
         .rect;
-    assert!(height >= 56. && history_top + height <= y && y + h <= SMALL.1);
+    let [_, notice, _, _] = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("error"))
+        .unwrap()
+        .rect;
+    // All three clips stay readable between the header and the notice.
+    assert!(y + h <= history_top && height >= 3. * 61.);
+    assert!(history_top + height <= notice);
     tap(&mut rt, "full");
     assert!(!rt.state.compact);
     assert!(rt.take_url_requests().is_empty());
@@ -696,8 +740,8 @@ fn browse_recordings_open_local_and_remote_and_page_without_enabling_sync() {
     assert_eq!(rt.state.folder.as_ref(), Some(&folder));
     assert_eq!(rt.state.visible_files().len(), files::PAGE_SIZE);
     let info = labels(&rt);
-    assert!(info.iter().any(|t| t == "Local only"));
-    assert!(info.iter().any(|t| t == "Unavailable on Alloy"));
+    assert!(info.iter().any(|t| t == "Not uploaded"));
+    assert!(info.iter().any(|t| t == "No longer on Funkbild"));
     tap(&mut rt, "file-0");
     assert_eq!(
         rt.take_path_requests()[0].path,
@@ -707,7 +751,7 @@ fn browse_recordings_open_local_and_remote_and_page_without_enabling_sync() {
     tap(&mut rt, "remote-0");
     assert_eq!(
         rt.take_url_requests(),
-        ["https://alloy.example/games/uncategorised/clips/0"]
+        ["https://funkbild.example/games/uncategorised/clips/0"]
     );
     assert!(rt.take_path_requests().is_empty());
     tap(&mut rt, "open-folder");
@@ -793,7 +837,7 @@ fn folders_and_tray_share_state() {
     assert!(rt.find("clip-0").is_some());
     tap(&mut rt, "connection");
     assert!(rt.find("disconnect").is_some());
-    assert!(rt.find("open-alloy").is_some());
+    assert!(rt.find("open-server").is_some());
     rt.key(rune::KeyEvent {
         key: rune::Key::Escape,
         mods: Default::default(),
@@ -808,7 +852,7 @@ fn paused_folders_problems_and_queued_restores_stay_visible() {
     let mut state = State::default();
     sample_downloads(&mut state);
     let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
-    tap(&mut rt, "on-alloy");
+    tap(&mut rt, "server-only");
     let slot = rt.find("restore-0").unwrap();
     tap(&mut rt, "restore-0");
     assert!(rt.find("restore-0").is_none());
@@ -824,6 +868,7 @@ fn paused_folders_problems_and_queued_restores_stay_visible() {
     assert!(!labels(&rt).iter().any(|t| t == "Paused"));
     tap(&mut rt, "pause-0");
     assert!(labels(&rt).iter().any(|t| t == "Paused"));
+    scroll_to(&mut rt, "game-2");
     tap(&mut rt, "game-2");
     tap(&mut rt, "back");
     assert!(rt.state.picker.is_none() && rt.find("pause-0").is_some());

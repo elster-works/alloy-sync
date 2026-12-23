@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Match the binary units Alloy uses for account quotas.
+// Match the binary units Funkbild uses for account quotas.
 pub fn storage_size(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
@@ -69,13 +69,23 @@ pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
     frame(path, true)
 }
 
+/// Width of a local thumbnail, sharp enough for a card on a dense screen.
+pub const THUMBNAIL: u32 = 512;
+
 fn frame(path: &Path, local: bool) -> Option<Vec<u8>> {
+    // Funkbild takes upload previews of up to 24 KiB.
+    let (w, limit) = if local {
+        (THUMBNAIL, 96 * 1024)
+    } else {
+        (256, 24 * 1024)
+    };
+    let h = w * 9 / 16;
     // Replay buffers often start on a loading screen. Try keyframes near
     // the end first, then the opening and a decoded frame for short fades.
     // Reject frames where at least 90% of pixels are nearly black.
-    const BASE: &str = concat!(
-        "trim=end_frame=8,scale=256:144:force_original_aspect_ratio=increase:out_range=full,",
-        "crop=256:144,format=yuv420p,",
+    let base = format!(
+        "trim=end_frame=8,scale={w}:{h}:force_original_aspect_ratio=increase:out_range=full,\
+        crop={w}:{h},format=yuv420p,"
     );
     const NORMAL: &str = concat!(
         "blackframe=amount=0:threshold=24,",
@@ -128,7 +138,7 @@ fn frame(path: &Path, local: bool) -> Option<Vec<u8>> {
                 "1",
                 "-an",
                 "-vf",
-                &format!("{BASE}{filter}"),
+                &format!("{base}{filter}"),
                 "-threads",
                 "1",
                 "-q:v",
@@ -143,7 +153,7 @@ fn frame(path: &Path, local: bool) -> Option<Vec<u8>> {
             .ok()?;
         if out.status.success()
             && out.stdout.starts_with(&[0xff, 0xd8])
-            && out.stdout.len() <= 24 * 1024
+            && out.stdout.len() <= limit
         {
             return Some(out.stdout);
         }
@@ -239,9 +249,7 @@ mod tests {
             let thumb = thumbnail(&file);
             assert_eq!(preview.is_some(), upload, "{src}");
             assert_eq!(thumb.is_some(), local, "{src}");
-            if upload {
-                assert_eq!(preview, thumb);
-            }
+            assert!(preview.is_none_or(|jpeg| jpeg.len() <= 24 * 1024));
         }
     }
 

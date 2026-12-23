@@ -53,8 +53,8 @@ impl State {
     }
 
     pub fn visible_originals(&self) -> &[crate::api::Original] {
-        let start = (self.restore_page * PAGE_SIZE).min(self.on_alloy.len());
-        &self.on_alloy[start..(start + PAGE_SIZE).min(self.on_alloy.len())]
+        let start = (self.restore_page * PAGE_SIZE).min(self.server_only.len());
+        &self.server_only[start..(start + PAGE_SIZE).min(self.server_only.len())]
     }
 
     pub fn show_restore_page(&mut self, page: usize) {
@@ -66,14 +66,14 @@ impl State {
     // Hide a second deletion as soon as the monitor confirms it, including
     // for older clips outside Recent. A long transfer may be blocking a scan.
     pub fn update_missing_copies(&mut self) {
-        let count = self.on_alloy.len();
-        self.on_alloy.retain(|source| {
+        let count = self.server_only.len();
+        self.server_only.retain(|source| {
             !self
                 .metadata
                 .get(&source.id.to_string())
                 .is_some_and(|m| m.unavailable)
         });
-        if self.on_alloy.len() != count {
+        if self.server_only.len() != count {
             self.track_files();
         }
     }
@@ -95,7 +95,7 @@ impl State {
             );
         } else if self.page == Page::Recent {
             monitor.open(self.recent.iter().map(|r| r.remote.id.clone()));
-        } else if self.page == Page::OnAlloy {
+        } else if self.page == Page::ServerOnly {
             monitor.open(self.visible_originals().iter().map(|r| r.id.to_string()));
         }
     }
@@ -122,8 +122,8 @@ impl State {
         let mut ids: Vec<_> = self.recent.iter().map(|r| r.remote.id.clone()).collect();
         self.restore_page = self
             .restore_page
-            .min(self.on_alloy.len().saturating_sub(1) / PAGE_SIZE);
-        if self.page == Page::OnAlloy {
+            .min(self.server_only.len().saturating_sub(1) / PAGE_SIZE);
+        if self.page == Page::ServerOnly {
             for source in self.visible_originals() {
                 let id = source.id.to_string();
                 if !ids.contains(&id) {
@@ -156,7 +156,12 @@ impl State {
             let missing = previews
                 .wanted
                 .iter()
-                .filter(|(p, stamp)| self.frames.get(*p).is_none_or(|(saved, _)| saved != *stamp))
+                .filter(|(p, stamp)| {
+                    // An upload leaves its small preview here. Replace it with a sharp one.
+                    self.frames.get(*p).is_none_or(|(saved, image)| {
+                        saved != *stamp || image.pixels().size().0 < transfer::THUMBNAIL
+                    })
+                })
                 .map(|(p, &stamp)| (p.clone(), stamp))
                 .collect();
             let _ = previews.tx.send(missing);

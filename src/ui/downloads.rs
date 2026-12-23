@@ -1,7 +1,10 @@
-use super::Palette;
+//! Two-way sync: consent, the download folder, and clips to restore.
 use super::clips::{amount, clip_time, clip_url};
-use super::icons::{ARROW, BROWSER, CLIP, DOWNLOAD, FOLDER, RIGHT, SYNC, UPLOAD};
-use super::primitives::{ButtonStyle, PAGE_GAP, SLOT, flex, scroll_list, txt};
+use super::icons::RIGHT;
+use super::primitives::{
+    ButtonStyle, FORM, INSET, PAGE_GAP, SLOT, counted, flex, scroll_list, txt,
+};
+use super::{Palette, name, place};
 use crate::{Command, Page, State, api, files, recent};
 use rune::{El, Tx, col, el, icon, row};
 use std::path::{Path, PathBuf};
@@ -12,7 +15,7 @@ fn choose(s: &mut State, _: &mut Tx) {
     let instance = s.lib.instance.clone();
     std::thread::spawn(move || {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Choose a folder for Alloy originals")
+            .set_title("Choose a folder for Funkbild originals")
             .pick_folder()
         {
             app.update(move |s, _| {
@@ -41,98 +44,99 @@ fn configure(s: &mut State, folder: Option<PathBuf>) {
     s.send(Command::Downloads(folder));
 }
 
+/// Column widths of the restore list.
+const POSTED: f32 = 110.;
+const SIZE: f32 = 80.;
+
 impl Palette {
-    pub(super) fn setup_downloads(&self) -> El {
-        self.action("two-way", "Set up two-way sync", |s, _| {
-            s.navigate(Page::TwoWay)
-        })
-        .child(icon(&SYNC, 17.).color(self.accent))
-        .child(txt("Two-way sync", 13., 500., self.accent))
+    pub(super) fn offer_downloads(&self) -> El {
+        self.block([row()
+            .min_h(56.)
+            .pl(4. + INSET)
+            .pr(12.)
+            .gap(16.)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(self.label("Two-way sync"))
+                    .child(
+                        self.small("Also download your clips from Funkbild to this computer.")
+                            .truncate(),
+                    ),
+            )
+            .child(
+                self.button("two-way", "Set up", ButtonStyle::Secondary, |s, _| {
+                    s.navigate(Page::TwoWay)
+                }),
+            )])
     }
 
     pub(super) fn download_folder(&self, s: &State, dir: &Path) -> El {
-        let mut title = row()
-            .gap(9.)
-            .center_y()
-            .child(txt("From Alloy", 15., 600., self.fg));
-        let (entry, ink) = if s.connected {
-            let count = s.files.get(dir).map_or(0, Vec::len);
-            let mut detail = format!("{count} {}", if count == 1 { "clip" } else { "clips" });
-            if s.pending_downloads > 0 {
-                detail.push_str(&format!(" · {} to download", s.pending_downloads));
+        let mut heading = self.folder_heading(&name(dir), dir.parent().unwrap_or(dir));
+        let entry = |title: El, count: Option<usize>| {
+            let mut entry = row().child(title.grow(1.).min_w(0.).truncate());
+            if let Some(count) = count {
+                entry = entry.child(txt(count.to_string(), 13., 400., self.muted));
             }
-            title = title
-                .child(self.hint(detail).min_w(0.).truncate())
-                .child(icon(&RIGHT, 14.).color(self.muted));
-            let path = dir.to_owned();
-            (
-                self.action(
-                    "browse-downloads",
-                    "Browse downloaded clips",
-                    move |s, _| {
-                        s.browse(Some(path.clone()), 0);
-                    },
-                ),
-                self.accent,
-            )
-        } else {
-            // A saved destination remains visible while reconnecting. Never
-            // present a stale count or offer Restore without the read grant.
-            title = title.child(self.badge(if s.sign_in.is_some() || s.lib.signed_in {
-                "Connecting…"
+            entry.gap(12.)
+        };
+        let fit = |row: El| row.h(44.).px(4. + INSET).radius(0.).center_y();
+        // A saved destination remains visible while reconnecting. Never
+        // present a stale count or offer Restore without the read grant.
+        if !s.connected {
+            let waiting = s.sign_in.is_some() || s.lib.signed_in;
+            let state = if waiting {
+                "Connecting to Funkbild"
             } else {
                 "Sign in to resume"
-            }));
-            (row().center_y(), self.muted)
-        };
-        let mut line = row().min_h(70.).pl(10.).pr(12.).center_y().gap(6.).child(
-            entry
-                .grow(1.)
-                .min_w(0.)
-                .shrink_by(1.)
-                .h(58.)
-                .gap(10.)
-                .px(6.)
-                .child(
-                    el().size(38., 38.)
-                        .center()
-                        .radius(10.)
-                        .fill(ink.alpha(0.12))
-                        .child(icon(&DOWNLOAD, 21.).color(ink)),
-                )
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(4.)
-                        .child(title)
-                        .child(self.hint(dir.display().to_string()).elide_middle()),
-                ),
+            };
+            return col()
+                .gap(6.)
+                .child(heading)
+                .child(self.block([fit(entry(self.hint(state), None))]));
+        }
+        heading = heading.child(flex()).child(
+            self.button("manage-downloads", "Manage", ButtonStyle::Quiet, |s, _| {
+                s.navigate(Page::TwoWay)
+            })
+            .label("Manage two-way sync"),
         );
-        if s.connected && !s.on_alloy.is_empty() {
-            let count = s.on_alloy.len();
-            line = line.child(
-                self.action("on-alloy", "Restore missing recordings", |s, _| {
-                    s.navigate(Page::OnAlloy)
-                })
-                .child(txt(
-                    format!("On Alloy only ({count})"),
-                    13.,
-                    500.,
-                    self.accent,
-                )),
+        let path = dir.to_owned();
+        let link = |key: &str, title: &str, count: usize, go: Box<dyn Fn(&mut State)>| {
+            fit(self
+                .action(key, title, move |s, _| go(s))
+                .gap(12.)
+                .child(entry(self.label(title), Some(count)).grow(1.).min_w(0.))
+                .child(icon(&RIGHT, 14.).color(self.faint)))
+        };
+        let mut rows = vec![link(
+            "browse-downloads",
+            "Downloaded clips",
+            s.files.get(dir).map_or(0, Vec::len),
+            Box::new(move |s| s.browse(Some(path.clone()), 0)),
+        )];
+        if s.pending_downloads > 0 {
+            // Nothing to open here. Keep the number in line with the others.
+            rows.push(
+                fit(entry(
+                    self.hint("Waiting to download"),
+                    Some(s.pending_downloads),
+                ))
+                .child(el().w(14.)),
             );
         }
-        if s.connected {
-            line = line.child(
-                self.action("manage-downloads", "Manage two-way sync", |s, _| {
-                    s.navigate(Page::TwoWay)
-                })
-                .child(icon(&SYNC, 16.).color(self.muted))
-                .child(self.label("Manage")),
-            );
+        if !s.server_only.is_empty() {
+            rows.push(link(
+                "server-only",
+                "Only on Funkbild",
+                s.server_only.len(),
+                Box::new(|s| s.navigate(Page::ServerOnly)),
+            ));
         }
-        line.border(1., self.border).radius(12.).fill(self.surface)
+        col().gap(6.).child(heading).child(self.block(rows))
     }
 
     fn back_heading(&self, title: &str) -> El {
@@ -144,142 +148,111 @@ impl Palette {
         let target = s.download_target.as_ref().or(s.lib.downloads.as_ref());
         let mut heading = self.back_heading("Two-way sync");
         if enabled {
-            heading = heading.child(self.badge("Enabled"));
+            heading = heading.child(self.badge("On"));
         }
-        let mut screen = col()
-            .key("two-way-setup")
-            .grow(1.)
-            .min_h(0.)
-            .gap(PAGE_GAP)
-            .child(heading);
-        let mut body = scroll_list("setup-body").gap(20.);
-        for (symbol, heading, detail) in [
-            (
-                &UPLOAD,
-                "To Alloy",
-                "MP4s in enabled recording folders upload as private drafts.",
-            ),
-            (
-                &DOWNLOAD,
-                "From Alloy",
-                "Download all your unsynced MP4 originals, including private clips and footage outside trims.",
-            ),
-        ] {
-            body = body.child(
-                row()
-                    .gap(16.)
-                    .px(12.)
-                    .center_y()
-                    .child(icon(symbol, 22.).color(self.accent))
-                    .child(
-                        col()
-                            .min_w(0.)
-                            .grow(1.)
-                            .gap(4.)
-                            .child(txt(heading, 14., 600., self.fg))
-                            .child(self.hint(detail).wrap()),
-                    ),
-            );
-        }
-        let mut destination = row()
-            .min_h(70.)
-            .border(1., self.border)
-            .radius(12.)
-            .fill(self.surface)
-            .center_y()
-            .px(14.)
-            .gap(12.)
-            .child(icon(&FOLDER, 19.).color(self.muted))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(4.)
-                    .child(self.label("Download folder"))
-                    .child(
-                        self.hint(target.map(|p| p.display().to_string()).unwrap_or_else(|| {
-                            "Choose a folder outside your recording folders.".into()
-                        }))
-                        .elide_middle(),
-                    ),
-            );
+        let mut destination = row().min_h(56.).pl(14.).pr(12.).gap(16.).center_y().child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(self.label("Download folder"))
+                .child(
+                    self.small(match target {
+                        Some(dir) => place(dir),
+                        None => "Must be outside your recording folders".into(),
+                    })
+                    .elide_middle(),
+                ),
+        );
         if s.connected && s.sign_in.is_none() {
             destination = destination.child(self.button(
                 "choose-downloads",
                 if target.is_some() {
-                    "Change folder"
+                    "Change"
                 } else {
                     "Choose folder"
                 },
-                if enabled || target.is_some() {
+                if target.is_some() {
                     ButtonStyle::Secondary
                 } else {
                     ButtonStyle::Primary
                 },
-                &FOLDER,
                 choose,
             ));
         }
-        body = body.child(destination).child(self.hint(
-            "Removing a clip on one side keeps the other copy. Use Restore or Re-upload to bring it back.").wrap());
-        screen = screen.child(body);
+        let mut form = scroll_list("setup-body")
+            .max_w(FORM)
+            .gap(PAGE_GAP)
+            .pb(24.)
+            .child(
+                self.prose(
+                    "Your clips on Funkbild download to this computer as MP4 originals. That includes private clips, and footage you trimmed away. Recordings keep uploading as private drafts.",
+                ),
+            )
+            .child(self.block([destination]))
+            .child(
+                self.prose(
+                    "Deleting a clip in one place keeps the copy in the other. You can restore or re-upload it later.",
+                ),
+            );
         if !s.error.is_empty() {
             // Keep the reason for the failure just above the retry action.
-            screen = screen.child(self.notice("error", &s.error));
+            form = form.child(self.notice("error", &s.error));
         }
-        if let Some(phase) = s.sign_in {
-            screen = screen.child(self.approval(phase));
-        } else if !s.connected {
-            screen = screen.child(self.button(
+        // While the browser has the approval, the bar shows it and can cancel.
+        if s.sign_in.is_none() {
+            form = form.child(self.two_way_action(s, enabled));
+        }
+        col()
+            .key("two-way-setup")
+            .grow(1.)
+            .min_h(0.)
+            .gap(PAGE_GAP)
+            .child(heading)
+            .child(form)
+    }
+
+    fn two_way_action(&self, s: &State, enabled: bool) -> El {
+        let line = row().center_y().gap(14.);
+        let note = |t: &str| self.small(t).min_w(0.).wrap();
+        if !s.connected {
+            return line.child(self.button(
                 "connect-sync",
-                "Connect to Alloy",
+                "Sign in to set up",
                 ButtonStyle::Primary,
-                &BROWSER,
                 |s, _| s.account_open = true,
             ));
-        } else {
-            let mut actions = row().center_y().gap(12.);
-            if enabled && s.download_target.is_none() {
-                actions = actions
-                    .child(
-                        self.hint("Approve draft-only access in your browser to stop downloads.")
-                            .min_w(0.)
-                            .wrap(),
-                    )
-                    .child(flex())
-                    .child(self.button(
-                        "disable-downloads",
-                        "Switch to upload only",
-                        ButtonStyle::Secondary,
-                        &UPLOAD,
-                        |s, _| configure(s, None),
-                    ));
-            } else if let Some(folder) = s.download_target.clone() {
-                let (title, hint) = if enabled {
-                    (
-                        "Save folder",
-                        "Existing downloads will stay in their current folder.",
-                    )
-                } else {
-                    (
-                        "Enable two-way sync",
-                        "Approve read access and private draft uploads in your browser.",
-                    )
-                };
-                actions = actions
-                    .child(self.hint(hint).min_w(0.).wrap())
-                    .child(flex())
-                    .child(self.button(
-                        "enable-downloads",
-                        title,
-                        ButtonStyle::Primary,
-                        &SYNC,
-                        move |s, _| configure(s, Some(folder.clone())),
-                    ));
-            }
-            screen = screen.child(actions);
         }
-        screen
+        if let Some(folder) = s.download_target.clone() {
+            let (title, detail) = if enabled {
+                ("Save folder", "Earlier downloads stay where they are.")
+            } else {
+                (
+                    "Turn on two-way sync",
+                    "Your browser asks you to let this computer read your clips.",
+                )
+            };
+            return line
+                .child(self.button(
+                    "enable-downloads",
+                    title,
+                    ButtonStyle::Primary,
+                    move |s, _| configure(s, Some(folder.clone())),
+                ))
+                .child(note(detail));
+        }
+        if !enabled {
+            return line;
+        }
+        line.child(self.button(
+            "disable-downloads",
+            "Turn off two-way sync",
+            ButtonStyle::Secondary,
+            |s, _| configure(s, None),
+        ))
+        .child(note(
+            "Your browser asks you to approve uploads only. Downloaded clips stay here.",
+        ))
     }
 
     pub(super) fn restore(&self, s: &State, i: usize, id: &str) -> El {
@@ -290,10 +263,9 @@ impl Palette {
         }
         let id = id.to_owned();
         self.button(
-            &format!("restore-{i}"),
+            format!("restore-{i}"),
             "Restore",
             ButtonStyle::Secondary,
-            &DOWNLOAD,
             move |s, _| {
                 if s.connected
                     && s.lib.downloads.is_some()
@@ -304,25 +276,26 @@ impl Palette {
                 }
             },
         )
-        .w(SLOT)
     }
 
-    pub(super) fn on_alloy(&self, s: &State) -> El {
-        let count = s.on_alloy.len();
+    pub(super) fn server_only(&self, s: &State) -> El {
+        let count = s.server_only.len();
         let pages = count.div_ceil(files::PAGE_SIZE);
         let page = s.restore_page.min(pages.saturating_sub(1));
-        let mut header = self.back_heading("On Alloy only");
+        let mut header = self.back_heading("Only on Funkbild");
         if count == 0 {
-            let mut empty = col().grow(1.).center().gap(16.).child(
-                self.empty(&CLIP, "No missing recordings to restore")
-                    .grow(0.),
+            let mut empty = col().grow(1.).center().gap(20.).child(
+                self.empty(
+                    "Nothing to restore",
+                    "This computer has every clip that Funkbild has.",
+                )
+                .grow(0.),
             );
             if let Some(dir) = s.lib.downloads.clone() {
                 empty = empty.child(self.button(
                     "show-downloads",
-                    "View downloads",
+                    "Show downloaded clips",
                     ButtonStyle::Secondary,
-                    &FOLDER,
                     move |s, _| {
                         s.navigate(Page::Folders);
                         s.browse(Some(dir.clone()), 0);
@@ -331,17 +304,23 @@ impl Palette {
             }
             return col().grow(1.).min_h(0.).child(header).child(empty);
         }
-        header = header
-            .child(self.hint(format!(
-                "{count} {}",
-                if count == 1 { "clip" } else { "clips" }
-            )))
-            .child(flex());
+        header = header.child(flex());
         if pages > 1 {
             header = header.child(self.pager(page, pages, State::show_restore_page));
         }
-        let mut list = scroll_list(format!("restore-list-{page}"));
         let now = time::OffsetDateTime::now_utc();
+        let mut rows = vec![
+            row()
+                .h(32.)
+                .pl(14.)
+                .pr(12.)
+                .gap(16.)
+                .center_y()
+                .child(self.column("Clip").grow(1.))
+                .child(self.column("Posted").w(POSTED))
+                .child(self.column("Size").w(SIZE).align(rune::Align::End))
+                .child(el().w(SLOT)),
+        ];
         for (i, source) in s.visible_originals().iter().enumerate() {
             let id = source.id.to_string();
             let meta = s.metadata.get(&id);
@@ -353,49 +332,49 @@ impl Palette {
                 continue;
             };
             let clip = meta.and_then(|m| m.clip.as_ref()).unwrap_or(&source.clip);
-            let title = &clip.title;
-            let mut info = format!("{} · {}", clip.label(), amount(source.size));
-            if let Some(when) = clip.posted_at().or_else(|| source.clip.posted_at()) {
-                info.push_str(" · ");
-                info.push_str(&clip_time(when, now, false));
+            let posted = clip
+                .posted_at()
+                .or_else(|| source.clip.posted_at())
+                .map(|when| clip_time(when, now))
+                .unwrap_or_default();
+            let mut words = col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(self.label(&clip.title).truncate());
+            if let Some(game) = clip.game_name() {
+                words = words.child(self.small(game).truncate());
             }
-            let detail = self
-                .clip_detail(title, clip.game_name().unwrap_or_default())
-                .child(txt(info, 12., 400., self.muted));
             let entry = self
                 .action(
-                    format!("alloy-{i}"),
-                    &format!("Open {title} on Alloy"),
+                    format!("original-{i}"),
+                    &format!("Open {} on Funkbild", clip.title),
                     move |s, tx| {
                         if tx.open_url(&url).is_err() {
-                            s.error = "Unable to open Alloy".into();
+                            s.error = "Unable to open Funkbild".into();
                         }
                     },
                 )
                 .grow(1.)
                 .min_w(0.)
-                .shrink_by(1.)
-                .h(64.)
+                .h(48.)
+                .gap(16.)
+                .child(words)
+                .child(txt(posted, 13., 400., self.muted).w(POSTED))
                 .child(
-                    col()
-                        .min_w(0.)
-                        .grow(1.)
-                        .gap(4.)
-                        .child(self.label(title).truncate())
-                        .child(detail),
-                )
-                .child(icon(&ARROW, 16.).color(self.muted));
-            if i > 0 {
-                list = list.child(self.line());
-            }
-            list = list.child(
+                    txt(amount(source.size), 13., 400., self.muted)
+                        .w(SIZE)
+                        .align(rune::Align::End),
+                );
+            rows.push(
                 row()
-                    .min_h(72.)
-                    .center_y()
-                    .gap(16.)
+                    .h(56.)
+                    .pl(4.)
                     .pr(12.)
+                    .gap(16. - INSET)
+                    .center_y()
                     .child(entry)
-                    .child(self.restore(s, i, &id)),
+                    .child(row().w(SLOT).justify_end().child(self.restore(s, i, &id))),
             );
         }
         col()
@@ -403,12 +382,14 @@ impl Palette {
             .min_h(0.)
             .gap(PAGE_GAP)
             .child(header)
+            .child(self.prose(format!(
+                "{} missing from this computer. Restore puts the original in your download folder.",
+                counted(count, "clip is", "clips are")
+            )))
             .child(
-                self.hint(
-                    "Restore an original to your download folder. Existing files stay in place.",
-                )
-                .wrap(),
+                scroll_list(format!("restore-list-{page}"))
+                    .pb(24.)
+                    .child(self.block(rows)),
             )
-            .child(list)
     }
 }

@@ -112,9 +112,9 @@ impl Worker {
     }
 }
 const INTERVAL: Duration = Duration::from_secs(10);
-const RATE_LIMIT_RETRY: &str = "Alloy is limiting requests. Sync will retry automatically.";
+const RATE_LIMIT_RETRY: &str = "Funkbild is limiting requests. Sync will retry automatically.";
 fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU64>) -> Result<()> {
-    let dir = directories::ProjectDirs::from("", "Alloy", "Alloy Sync")
+    let dir = directories::ProjectDirs::from("", "Funkbild", "Funkbild Sync")
         .context("Cannot locate app data")?
         .data_local_dir()
         .to_owned();
@@ -176,7 +176,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                             let two_way = access == Access::TwoWay;
                             ensure!(
                                 !two_way || access == Access::for_sign_in(&url, &lib),
-                                "Enable two-way sync after signing in to this server."
+                                "Turn on two-way sync after signing in to this server."
                             );
                             restore_pending = false;
                             lib.running = false;
@@ -213,7 +213,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                             api = Some(a);
                         }
                         Command::Downloads(selected) => {
-                            ensure!(api.is_some(), "Sign in to Alloy first");
+                            ensure!(api.is_some(), "Sign in to Funkbild first");
                             let folder = selected
                                 .map(|p| p.canonicalize())
                                 .transpose()
@@ -263,7 +263,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                             if let Some(old) = previous
                                 && old.disconnect(&lib.account).is_err()
                             {
-                                error = "Sync mode changed. Check the old device session in Alloy’s security settings.".into();
+                                error = "Sync mode changed. Check the old device session in Funkbild’s security settings.".into();
                             }
                         }
                         Command::Disconnect | Command::Expired => {
@@ -278,7 +278,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                                 && matches!(cmd, Command::Disconnect)
                             {
                                 a.disconnect(&lib.account).context(
-                                    "Check device sessions in Alloy to confirm sign-out",
+                                    "Check device sessions in Funkbild to confirm sign-out",
                                 )?;
                             }
                         }
@@ -296,7 +296,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                         }
                         Command::Pause(p, paused) => lib.pause(p, paused),
                         Command::Running(on) => {
-                            ensure!(!on || api.is_some(), "Sign in to Alloy first");
+                            ensure!(!on || api.is_some(), "Sign in to Funkbild first");
                             lib.running = on;
                             if on {
                                 incoming.resume();
@@ -354,7 +354,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                                 retry_restore = Instant::now() + limit.0;
                                 error = RATE_LIMIT_RETRY.into();
                             } else {
-                                error = "Cannot reach Alloy. Retrying…".into();
+                                error = "Cannot reach Funkbild. Retrying…".into();
                             }
                         }
                         Err(e) if e.is::<crate::api::SessionExpired>() => {
@@ -430,10 +430,10 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             }
             let name = p.file_name().unwrap().to_string_lossy().to_string();
             let result = (|| -> Result<Record> {
-                let api = api.as_ref().context("Sign in to Alloy first")?;
+                let api = api.as_ref().context("Sign in to Funkbild first")?;
                 ensure!(
                     Instant::now() >= retry_uploads,
-                    "Alloy is limiting requests. Try again later."
+                    "Funkbild is limiting requests. Try again later."
                 );
                 let stamp = *scan
                     .clips
@@ -469,7 +469,11 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                     let path = file.clone();
                     handle.update(move |s, _| match event {
                         Event::Frame(bytes) => {
-                            if let Some(cache) = &s.images {
+                            let known = s
+                                .frames
+                                .get(&path)
+                                .is_some_and(|(saved, _)| *saved == stamp);
+                            if let Some(cache) = s.images.as_ref().filter(|_| !known) {
                                 s.frames.insert(path, (stamp, cache.load(bytes)));
                             }
                         }
@@ -515,7 +519,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                 }
                 Err(e) => {
                     if let Some(limit) = e.downcast_ref::<RateLimited>() {
-                        // Alloy limits clip creation across the whole account.
+                        // Funkbild limits clip creation across the whole account.
                         retry_uploads = Instant::now() + limit.0;
                         queue.uploads.clear();
                     }
@@ -562,8 +566,8 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             let interrupted = || version.load(Ordering::SeqCst) != generation;
             let result = (|| -> Result<_> {
                 ensure!(!interrupted(), "Sync interrupted");
-                let api = api.as_ref().context("Sign in to Alloy first")?;
-                ensure!(!incoming.limited(), "Alloy downloads will retry shortly");
+                let api = api.as_ref().context("Sign in to Funkbild first")?;
+                ensure!(!incoming.limited(), "Funkbild downloads will retry shortly");
                 let source = if manual {
                     ensure!(
                         !lib.uploads
@@ -665,7 +669,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             snapshot.running = false;
         }
         let connected = api.is_some();
-        let on_alloy = if connected && lib.downloads.is_some() {
+        let server_only = if connected && lib.downloads.is_some() {
             incoming.catalogue.missing(&lib, &scan)
         } else {
             Vec::new()
@@ -683,7 +687,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                 s.url = rune::TextEdit::new(&snapshot.instance);
             }
             if !connected
-                && (matches!(s.page, crate::Page::OnAlloy | crate::Page::TwoWay)
+                && (matches!(s.page, crate::Page::ServerOnly | crate::Page::TwoWay)
                     || (s.folder.is_some() && s.folder == s.lib.downloads))
             {
                 s.navigate(crate::Page::Folders);
@@ -706,7 +710,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                 }
             }
             s.connected = connected;
-            s.on_alloy = on_alloy;
+            s.server_only = server_only;
             s.pending_downloads = pending_downloads;
             s.folders = folders;
             if let Some(files) = files {
