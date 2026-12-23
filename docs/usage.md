@@ -1,6 +1,6 @@
 # Using Funkbild Sync
 
-[Install Sync](../README.md#get-started) · [Connect](#connect-to-funkbild) · [Upload](#choose-recording-folders) · [Download](#download-originals) · [Recover a clip](#recover-a-missing-copy) · [Troubleshooting](#troubleshooting)
+[Install Sync](../README.md#get-started) · [Connect](#connect-to-funkbild) · [Upload](#choose-recording-folders) · [Activity](#follow-your-transfers) · [Download](#download-originals) · [Recover a clip](#recover-a-missing-copy) · [Troubleshooting](#troubleshooting)
 
 ## Connect to Funkbild
 
@@ -22,15 +22,32 @@ Funkbild Sync is a separate app. It doesn't read Alloy Sync's folders, upload hi
 ## Choose recording folders
 
 1. Open **Folders** and choose a recording directory. Use **Add folder** to track more directories. Recording roots cannot overlap.
-2. Turn on the folders you want to upload. New folders start with uploads off. Each **Upload** switch covers existing and new MP4s directly inside that folder. For example, enabling `ShadowPlay/Apex Legends` leaves `ShadowPlay/Desktop` alone.
+2. Turn on the folders you want to upload. New folders start with uploads off. Each **Upload** switch covers new MP4s directly inside that folder. For example, enabling `ShadowPlay/Apex Legends` leaves `ShadowPlay/Desktop` alone.
 3. Click **Choose game** to search Funkbild and SteamGridDB. Selecting a SteamGridDB result adds it to the server’s catalogue. Changing the game applies to future uploads. It leaves existing clips and filenames alone.
 4. Press the play button in the bar at the bottom. Sync checks files about every 10 seconds. It skips dotfiles, symlinks and empty files. A recording enters the queue once its size and modification time match on two consecutive scans.
 
+Recordings that were already in a folder when you turned it on stay where they are. To send them, open the folder and click **Upload** next to one or **Upload all** above the list. This also works for folders that are off, and while sync is paused. Sync sends the newest recordings first, so what you just recorded doesn't wait behind older footage.
+
 Uploads arrive as private drafts. Only you and your instance admins can see them. Change visibility in Funkbild when you want to share one.
 
-**Pause** next to a recording folder stops automatic uploads from it and all its subfolders. The pause button in the bottom bar stops automatic uploads and downloads everywhere on this device. **Restore** and **Re-upload** still work while paused.
+**Pause** next to a recording folder stops automatic uploads from it and all its subfolders. The pause button in the bottom bar stops automatic uploads and downloads everywhere on this device. **Upload**, **Restore** and **Re-upload** still work while paused.
 
 To stop tracking a recording folder, click **Remove** and confirm. This removes its folder settings and keeps your recordings, uploaded clips and upload history.
+
+## Follow your transfers
+
+**Activity** lists every recording Sync has moved, will move or couldn't move. Search by name, clip title or folder, or narrow the list to what's in progress, failed or done. Click a recording to play it, or its status to open the clip on Funkbild.
+
+| Status | What you can do |
+| --- | --- |
+| Uploading | **Stop** cancels the upload once the current part has gone. The parts Funkbild already has are kept, so a later **Upload** continues from there. |
+| Queued | **Skip** keeps the recording off Funkbild. If a connection problem holds it up, the row says so and Sync tries again after a minute. |
+| Failed | The row gives the reason. **Retry** tries again now, and Sync does so by itself about every 15 minutes. **Skip** gives up on the recording. |
+| Skipped | **Upload** sends it after all. |
+
+The number next to **Activity** counts failures. The tray shows them too, with a **Review** button that opens the list.
+
+**Copy link** appears next to published and unlisted clips here, in **Recent clips** and in the tray. Private drafts don't have it, because their links only work for you.
 
 ## Download originals
 
@@ -66,7 +83,7 @@ Removing a file or clip leaves the other copy intact. Sync remembers previously 
 | On this device only | Look for **No longer on Funkbild**. Choose **Re-upload** in the folder or **Recent clips**. Sync checks again and creates a private draft if the clip is still unavailable. |
 | Neither copy | Sync hides the pair from **Recent clips** and the tray. |
 
-**No longer on Funkbild** can mean someone deleted the clip or your account lost access. Network errors preserve the last known status. **Not uploaded** means a recording has no previous upload and follows its folder's automatic upload setting.
+**No longer on Funkbild** can mean someone deleted the clip or your account lost access. Network errors preserve the last known status. A recording with an **Upload** button has no previous upload, and nothing will send it on its own.
 
 ## Tray and appearance
 
@@ -90,7 +107,7 @@ Downloads alternate with uploads. Sync checks for new originals on startup and a
 
 ### A recording won't fit
 
-Funkbild reserves space for new uploads and checks quota again when finalizing. Free space in Funkbild or ask your administrator to raise the limit. Other recordings can still sync. Automatic uploads retry while sync is running. For a failed manual re-upload, click **Re-upload** again.
+Funkbild reserves space for new uploads and checks quota again when finalizing. Free space in Funkbild or ask your administrator to raise the limit. Other recordings can still sync. Automatic uploads retry about every 15 minutes while sync is running, or right away when you click **Retry** in **Activity**. For a failed manual re-upload, click **Re-upload** again.
 
 Downloads also need free space on the device. Sync leaves at least 100 MiB free when planning each download.
 

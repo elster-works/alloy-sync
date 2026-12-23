@@ -1,5 +1,6 @@
 use super::*;
-use crate::scenes::{sample, sample_downloads, sample_files, sample_metadata};
+use crate::activity::{Outcome, Tab};
+use crate::scenes::{sample, sample_activity, sample_downloads, sample_files, sample_metadata};
 use rune::{Env, Runtime};
 
 fn tap(rt: &mut Runtime<State>, key: &str) {
@@ -740,7 +741,7 @@ fn browse_recordings_open_local_and_remote_and_page_without_enabling_sync() {
     assert_eq!(rt.state.folder.as_ref(), Some(&folder));
     assert_eq!(rt.state.visible_files().len(), files::PAGE_SIZE);
     let info = labels(&rt);
-    assert!(info.iter().any(|t| t == "Not uploaded"));
+    assert!(rt.find("upload-2").is_some() && rt.find("upload-0").is_none());
     assert!(info.iter().any(|t| t == "No longer on Funkbild"));
     tap(&mut rt, "file-0");
     assert_eq!(
@@ -991,6 +992,40 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
             "Recordings header overflow at {width}x{height}"
         );
 
+        // Activity: names stay readable next to the row's actions.
+        let mut activity_state = State::default();
+        sample_activity(&mut activity_state);
+        let mut rt = Runtime::new(activity_state, ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let [navx, _, navw, _] = bounds(&rt, "recent");
+        let [accx, _, accw, _] = bounds(&rt, "connection");
+        assert!(
+            navx + navw <= accx + 0.5 && accx + accw <= width + 0.5,
+            "Header overflow with a failure count at {width}x{height}"
+        );
+        for key in ["tab-done", "activity-search", "retry-all", "retry-0"] {
+            let [x, _, w, _] = bounds(&rt, key);
+            assert!(
+                x >= 0. && x + w <= width + 0.5,
+                "{key} overflows at {width}x{height}"
+            );
+        }
+        let [skip, _, _, _] = bounds(&rt, "skip-0");
+        let name = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("Not enough space"))
+            })
+            .unwrap();
+        assert!(
+            name.rect[2] >= 110. && name.rect[0] + name.rect[2] <= skip + 0.5,
+            "Cramped activity row at {width}x{height}: {:?}, {skip}",
+            name.rect
+        );
+
         // Server-only restore list: title stays readable and action stays in bounds.
         let mut dl_state = State::default();
         sample_downloads(&mut dl_state);
@@ -1033,7 +1068,9 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
 #[test]
 fn row_text_stays_clear_of_the_hover_edge() {
     type Setup = fn(&mut State);
-    let views: [(Setup, &str); 5] = [
+    let views: [(Setup, &str); 7] = [
+        (sample_activity, "tab-"),
+        (sample_activity, "activity-file-"),
         (sample, "browse-"),
         (sample, "game-"),
         (sample_files, "file-"),
@@ -1078,4 +1115,124 @@ fn row_text_stays_clear_of_the_hover_edge() {
             assert!(checked > 0, "No {prefix} rows at {width}");
         }
     }
+}
+
+#[test]
+fn activity_rows_offer_what_each_transfer_still_allows() {
+    let mut state = State::default();
+    sample_activity(&mut state);
+    let mut rt = Runtime::new(state, ui::view, (950., 1200.), Env::default());
+    rt.frame(0.);
+    let visible = labels(&rt);
+    for status in ["Uploading", "Queued", "Failed", "Skipped", "Published"] {
+        assert!(visible.iter().any(|t| t == status), "Missing {status}");
+    }
+    assert!(visible.iter().any(|t| t.starts_with("Not enough space")));
+    let outcome = |rt: &Runtime<State>, i: usize| rt.state.activity[i].outcome.clone();
+
+    // Stop leaves the row readable while the current part finishes.
+    tap(&mut rt, "skip-2");
+    assert_eq!(outcome(&rt, 2), Outcome::Skipped);
+    assert!(labels(&rt).iter().any(|t| t == "Stopping"));
+    tap(&mut rt, "skip-3");
+    assert_eq!(outcome(&rt, 3), Outcome::Skipped);
+    tap(&mut rt, "retry-3");
+    assert_eq!(outcome(&rt, 3), Outcome::Queued(None));
+
+    tap(&mut rt, "tab-failed");
+    assert_eq!(rt.state.visible_activity().0.len(), 2);
+    tap(&mut rt, "retry-all");
+    assert_eq!(rt.state.failures(), 0);
+    assert!(labels(&rt).iter().any(|t| t == "Nothing failed"));
+    assert!(rt.find("retry-all").is_none());
+    assert!(rt.take_url_requests().is_empty() && rt.take_path_requests().is_empty());
+
+    rt.update(|s, _| {
+        s.show_tab(Tab::All);
+        s.filter.query = TextEdit::new("ELDEN");
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.state.follow_search() && !rt.state.follow_search());
+    assert!(rt.state.visible_activity().0.iter().all(|e| {
+        e.path.to_string_lossy().contains("Elden") || e.remote.as_ref().is_some_and(|r| r.id == "2")
+    }));
+    // Nothing on this page can act for someone who is signed out.
+    rt.update(|s, _| {
+        s.connected = false;
+        s.filter.query = TextEdit::new("");
+    });
+    rt.frame(1. / 60.);
+    assert!(rt.find("skip-0").is_none() && rt.find("retry-0").is_none());
+}
+
+#[test]
+fn only_links_that_work_for_others_can_be_copied() {
+    // Clip 0 is public and clip 3 unlisted. The rest are private or gone.
+    for (page, size, compact) in [
+        (Page::Activity, (950., 1400.), false),
+        (Page::Recent, (950., 1400.), false),
+        (Page::Recent, SMALL, true),
+    ] {
+        let mut state = State::default();
+        sample_activity(&mut state);
+        state.page = page;
+        state.compact = compact;
+        let mut rt = Runtime::new(state, ui::view, size, Env::default());
+        rt.frame(0.);
+        let copies: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key.filter(|k| k.starts_with("copy-")))
+            .collect();
+        assert_eq!(copies.len(), if compact { 1 } else { 2 }, "{copies:?}");
+        let key = copies[0].to_string();
+        tap(&mut rt, &key);
+        let copied = rt.take_copy_request().expect("Nothing copied");
+        assert!(
+            copied.content().text().ends_with("/clips/0"),
+            "Copied {copied:?}"
+        );
+        assert_eq!(rt.state.copied.as_deref(), Some("0"));
+        assert!(rt.take_url_requests().is_empty());
+    }
+}
+
+#[test]
+fn older_recordings_upload_one_by_one_or_together_after_a_confirmation() {
+    let mut state = State::default();
+    sample_files(&mut state);
+    state.lib.running = false;
+    let mut rt = Runtime::new(state, ui::view, (760., 500.), Env::default());
+    rt.frame(0.);
+    let left = rt.state.left_here().len();
+    assert_eq!(left, 33);
+    tap(&mut rt, "upload-2");
+    assert!(rt.find("upload-2").is_none());
+    assert_eq!(rt.state.left_here().len(), left - 1);
+    tap(&mut rt, "upload-all");
+    assert!(labels(&rt).iter().any(|t| t == "Upload 32 recordings?"));
+    tap(&mut rt, "keep-local");
+    assert_eq!(rt.state.left_here().len(), left - 1);
+    tap(&mut rt, "upload-all");
+    tap(&mut rt, "confirm-upload-all");
+    assert!(rt.state.left_here().is_empty() && !rt.state.uploading_all);
+    assert!(rt.find("upload-all").is_none());
+    assert_eq!(rt.state.activity.len(), left);
+    assert!(!rt.state.lib.running);
+}
+
+#[test]
+fn failures_lead_from_the_header_and_tray_to_their_reasons() {
+    let mut state = State::default();
+    sample_activity(&mut state);
+    state.navigate(Page::Folders);
+    state.compact = true;
+    state.progress = None;
+    let mut rt = Runtime::new(state, ui::view, SMALL, Env::default());
+    rt.frame(0.);
+    assert!(labels(&rt).iter().any(|t| t == "2 transfers failed"));
+    tap(&mut rt, "review");
+    assert!(!rt.state.compact && rt.state.page == Page::Activity);
+    assert!(rt.state.filter.tab == Tab::Failed);
+    assert_eq!(rt.state.visible_activity().0.len(), 2);
 }

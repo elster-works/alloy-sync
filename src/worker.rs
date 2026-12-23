@@ -2,6 +2,7 @@ use crate::recent;
 use crate::transfer::{self, Event, Progress};
 use crate::{
     State,
+    activity::{self, Uploads},
     api::{Access, Api, RateLimited, SessionExpired},
     downloads::{self, Incoming},
     library::*,
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use rune::AppHandle;
 use std::{
     collections::VecDeque,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -30,12 +31,16 @@ pub enum Command {
     Link(PathBuf, Option<Game>),
     Expired,
     Running(bool),
+    /// Skip the recording that is uploading right now.
+    Stop(PathBuf),
     Cancel,
 }
 enum Request {
     Control(Command),
     Reupload(PathBuf, String),
     Restore(String),
+    Upload(Vec<PathBuf>),
+    Skip(PathBuf),
 }
 enum Job {
     Upload(PathBuf, Option<String>),
@@ -91,12 +96,24 @@ impl Worker {
     pub fn restore(&self, id: String) {
         let _ = self.tx.send(Request::Restore(id));
     }
+    /// Queue recordings regardless of their folder's switch.
+    pub fn upload(&self, paths: Vec<PathBuf>) {
+        let _ = self.tx.send(Request::Upload(paths));
+    }
+    pub fn skip(&self, path: PathBuf, running: bool) {
+        if running {
+            self.send(Command::Stop(path));
+        } else {
+            let _ = self.tx.send(Request::Skip(path));
+        }
+    }
     pub fn start(app: AppHandle<State>) -> Self {
         let (tx, rx) = mpsc::channel();
         let version = Arc::new(AtomicU64::new(0));
         let v = version.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run(&app, rx, v) {
+            let result = data_dir().and_then(|dir| run(&app, rx, v, &dir, None));
+            if let Err(e) = result {
                 app.update(move |s, _| {
                     s.error = format!("Sync stopped. {e}");
                     s.worker = None;
@@ -112,27 +129,39 @@ impl Worker {
     }
 }
 const INTERVAL: Duration = Duration::from_secs(10);
+const UNREACHABLE: &str = "Cannot reach Funkbild. Retrying…";
 const RATE_LIMIT_RETRY: &str = "Funkbild is limiting requests. Sync will retry automatically.";
-fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU64>) -> Result<()> {
-    let dir = directories::ProjectDirs::from("", "Funkbild", "Funkbild Sync")
-        .context("Cannot locate app data")?
-        .data_local_dir()
-        .to_owned();
-    std::fs::create_dir_all(&dir)?;
+fn data_dir() -> Result<PathBuf> {
+    Ok(
+        directories::ProjectDirs::from("", "Funkbild", "Funkbild Sync")
+            .context("Cannot locate app data")?
+            .data_local_dir()
+            .to_owned(),
+    )
+}
+
+/// `api` is only set by tests, which have no keyring to restore a session from.
+fn run(
+    app: &AppHandle<State>,
+    rx: mpsc::Receiver<Request>,
+    version: Arc<AtomicU64>,
+    dir: &Path,
+    mut api: Option<Api>,
+) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
     let lock = std::fs::File::create(dir.join("lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).context("Another sync worker is running")?;
     let path = dir.join("library.json");
     let mut lib = Library::load(&path)?;
-    let mut api = None;
     let mut error = String::new();
-    let mut restore_pending = lib.signed_in;
+    let mut restore_pending = lib.signed_in && api.is_none();
     let mut scan = Scan::default();
     let mut deadline = Instant::now();
     let mut retry_restore = deadline;
     let mut retry_uploads = deadline;
     let mut incoming = Incoming::default();
     let mut queue = Queue::default();
-    let mut failed = std::collections::HashMap::new();
+    let mut uploads = Uploads::default();
     let mut generation = 0;
     let mut files_changed = true;
     let mut had_history = false;
@@ -151,6 +180,29 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Ok(Request::Reupload(path, id)) => Some(Job::Upload(path, Some(id))),
             Ok(Request::Restore(id)) => Some(Job::Download { id, manual: true }),
+            Ok(Request::Upload(paths)) => {
+                for p in paths {
+                    if lib.request(p.clone(), &scan) {
+                        uploads.request(p);
+                    }
+                }
+                // Someone who asks again knows that the connection is back.
+                if error == UNREACHABLE {
+                    retry_uploads = Instant::now();
+                    error.clear();
+                }
+                lib.save(&path)?;
+                deadline = Instant::now();
+                None
+            }
+            Ok(Request::Skip(p)) => {
+                queue.uploads.retain(|queued| *queued != p);
+                uploads.forget(&p);
+                lib.skip(p, &scan);
+                lib.stop_if_empty();
+                lib.save(&path)?;
+                None
+            }
             Ok(Request::Control(cmd)) => {
                 generation += 1;
                 let interrupted = || version.load(Ordering::SeqCst) != generation;
@@ -159,7 +211,10 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                 let signing_in = matches!(cmd, Command::Connect(..));
                 if matches!(
                     cmd,
-                    Command::Connect(..) | Command::Downloads(_) | Command::Running(true)
+                    Command::Connect(..)
+                        | Command::Downloads(_)
+                        | Command::Running(true)
+                        | Command::Stop(_)
                 ) {
                     deadline = Instant::now();
                 }
@@ -196,6 +251,8 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                                 lib.rules.clear();
                                 lib.uploads.clear();
                                 lib.retired.clear();
+                                lib.skipped.clear();
+                                lib.requested.clear();
                                 lib.metadata.clear();
                             }
                             if !two_way {
@@ -203,7 +260,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                             }
                             incoming = Incoming::default();
                             snapshots = None;
-                            failed.clear();
+                            uploads.run(true);
                             retry_uploads = Instant::now();
                             lib.instance = a.origin.clone();
                             lib.account = user.id;
@@ -301,9 +358,25 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                             if on {
                                 incoming.resume();
                             }
-                            failed.clear();
+                            uploads.run(on);
                         }
-                        Command::Toggle(p) => lib.toggle(p),
+                        Command::Toggle(p) => {
+                            // The last scan can be seconds old. Look again, so a
+                            // recording that just finished isn't taken for a new one.
+                            let on = lib.rules.get(&p).is_some_and(|rule| rule.enabled);
+                            let current = if on {
+                                Scan::default()
+                            } else {
+                                Scan::read(&p).context("Cannot read this folder")?
+                            };
+                            lib.toggle(p.clone());
+                            lib.keep_existing(&p, &current);
+                        }
+                        Command::Stop(p) => {
+                            uploads.forget(&p);
+                            lib.skip(p, &scan);
+                            lib.stop_if_empty();
+                        }
                         Command::Link(p, g) => {
                             if scan.folders.contains_key(&p) {
                                 lib.rules.entry(p).or_default().game = g;
@@ -354,7 +427,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                                 retry_restore = Instant::now() + limit.0;
                                 error = RATE_LIMIT_RETRY.into();
                             } else {
-                                error = "Cannot reach Funkbild. Retrying…".into();
+                                error = UNREACHABLE.into();
                             }
                         }
                         Err(e) if e.is::<crate::api::SessionExpired>() => {
@@ -379,6 +452,10 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                         Err(e) => error = format!("Cannot scan {}. {e}", root.display()),
                     }
                 }
+                if lib.prune(&next) {
+                    lib.save(&path)?;
+                }
+                uploads.observe(&next, &scan);
                 queue.clear();
                 if let Err(e) = next.include_downloads(&lib) {
                     incoming.error = e.to_string();
@@ -390,7 +467,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                     if lib.running && Instant::now() >= retry_uploads {
                         upload_sizes.extend(
                             next.awaiting_upload(&lib)
-                                .filter(|(path, _)| !failed.contains_key(*path))
+                                .filter(|(path, _)| !uploads.failing(path))
                                 .map(|(_, stamp)| stamp.size),
                         );
                     }
@@ -410,8 +487,16 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                         Err(e) => return Err(e),
                     }
                 }
-                if lib.running && api.is_some() && Instant::now() >= retry_uploads {
+                if api.is_some() && Instant::now() >= retry_uploads {
                     queue.uploads = next.ready(&scan, &lib).into();
+                    queue.uploads.retain(|p| uploads.due(p, lib.running));
+                    // Nothing is left to retry, so the notice has served its purpose.
+                    if queue.uploads.is_empty()
+                        && !restore_pending
+                        && (error == UNREACHABLE || error == RATE_LIMIT_RETRY)
+                    {
+                        error.clear();
+                    }
                 }
                 files_changed |= next.clips != scan.clips;
                 scan = next;
@@ -421,19 +506,12 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             Err(mpsc::RecvTimeoutError::Timeout) => queue.next(),
         };
         if let Some(Job::Upload(p, replace)) = job {
-            if replace.is_none()
-                && failed
-                    .get(&p)
-                    .is_some_and(|t: &Instant| t.elapsed() < Duration::from_secs(60))
-            {
-                continue;
-            }
             let name = p.file_name().unwrap().to_string_lossy().to_string();
             let result = (|| -> Result<Record> {
                 let api = api.as_ref().context("Sign in to Funkbild first")?;
                 ensure!(
                     Instant::now() >= retry_uploads,
-                    "Funkbild is limiting requests. Try again later."
+                    "Funkbild isn’t taking uploads right now. Try again in a minute."
                 );
                 let stamp = *scan
                     .clips
@@ -507,15 +585,14 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             match result {
                 Ok(record) => {
                     lib.finish(p.clone(), record, replace.as_deref());
+                    lib.stop_if_empty();
                     if let Some(id) = &replace {
                         incoming.catalogue.forget(id);
                     }
                     files_changed = true;
                     lib.save(&path)?;
-                    failed.remove(&p);
-                    if failed.is_empty() {
-                        error.clear()
-                    }
+                    uploads.forget(&p);
+                    error.clear();
                 }
                 Err(e) => {
                     if let Some(limit) = e.downcast_ref::<RateLimited>() {
@@ -530,15 +607,20 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                         error.clear();
                         lib.save(&path)?;
                     } else if version.load(Ordering::SeqCst) == generation {
-                        if replace.is_none() && e.is::<RateLimited>() {
-                            error = RATE_LIMIT_RETRY.into();
-                        } else {
+                        if replace.is_some() {
                             // The tray only has two lines. Keep the reason visible
                             // even when a recorder generates a very long filename.
-                            error = format!("{e} · {name}");
-                            if replace.is_none() {
-                                failed.insert(p, Instant::now());
-                            }
+                            error = format!("{} · {name}", crate::api::reason(&e));
+                        } else if e.is::<RateLimited>() {
+                            error = RATE_LIMIT_RETRY.into();
+                        } else if crate::api::unreachable(&e) {
+                            // Don't work through the whole queue without a connection.
+                            retry_uploads = Instant::now() + activity::RETRY;
+                            queue.uploads.clear();
+                            error = UNREACHABLE.into();
+                        } else if let Some(&stamp) = scan.clips.get(&p) {
+                            // Activity gives the reason, so it needs no banner.
+                            uploads.fail(p, stamp, &e);
                         }
                     }
                 }
@@ -650,6 +732,11 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
         } else {
             Vec::new()
         };
+        let activity = if show_history {
+            activity::log(&lib, &scan, &uploads, &incoming)
+        } else {
+            Vec::new()
+        };
         let files = (files_changed || show_history != had_history)
             .then(|| crate::files::index(&scan, show_history.then_some(&lib)));
         had_history = show_history;
@@ -658,6 +745,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
             roots: lib.roots.clone(),
             paused: lib.paused.clone(),
             rules: lib.rules.clone(),
+            requested: lib.requested.clone(),
             running: lib.running,
             instance: lib.instance.clone(),
             account: lib.account.clone(),
@@ -717,6 +805,7 @@ fn run(app: &AppHandle<State>, rx: mpsc::Receiver<Request>, version: Arc<AtomicU
                 s.files = files;
             }
             s.recent = recent;
+            s.activity = activity;
             s.track_files();
             s.error = message;
         });
@@ -749,5 +838,153 @@ mod tests {
         assert!(matches!(jobs.next(), Some(Job::Download {id, ..}) if id == "a"));
         assert!(matches!(jobs.next(), Some(Job::Download {id, ..}) if id == "b"));
         assert!(jobs.is_empty());
+    }
+
+    /// Answers like Funkbild and remembers the titles it was asked to store.
+    fn funkbild(server: tiny_http::Server, asked: mpsc::Sender<String>, full: Arc<AtomicU64>) {
+        let mut titles = std::collections::HashMap::<String, String>::new();
+        for mut req in server.incoming_requests() {
+            let url = req.url().to_owned();
+            let id = url.split('/').nth(4).unwrap_or_default().to_owned();
+            let clip = |id: &str| {
+                serde_json::json!({"id": id, "title": "Clip", "privacy": "private",
+                    "status": "ready", "publishedAt": null})
+            };
+            let mut code = 200;
+            let body = if url == "/api/v1/clips" {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let title = body["title"].as_str().unwrap().to_owned();
+                asked.send(title.clone()).unwrap();
+                if title == "huge" && full.load(Ordering::SeqCst) == 1 {
+                    code = 413;
+                    serde_json::json!({"error": {"code": "storage_quota_exceeded"}})
+                } else {
+                    let id = body["clientClipId"].as_str().unwrap().to_owned();
+                    titles.insert(id.clone(), title);
+                    serde_json::json!({"clipId": id, "status": "pending",
+                        "ticket": {"chunkSizeBytes": 4, "uploadedParts": []}})
+                }
+            } else {
+                if titles.get(&id).is_some_and(|t| t == "long") && url.contains("/parts/") {
+                    asked.send("part".into()).unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                clip(&id)
+            };
+            let _ = req
+                .respond(tiny_http::Response::from_string(body.to_string()).with_status_code(code));
+        }
+    }
+
+    #[test]
+    fn uploads_follow_explicit_choices_over_the_folder_switch() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let base = tmp.path().canonicalize()?;
+        let root = base.join("Clips");
+        std::fs::create_dir(&root)?;
+        let clip = |name: &str| root.join(name).with_extension("mp4");
+        std::fs::write(clip("old"), "old recording")?;
+        let mut lib = Library {
+            instance: "https://funkbild.example".into(),
+            signed_in: true,
+            ..Library::default()
+        };
+        lib.add(root.clone())?;
+        lib.save(&base.join("library.json"))?;
+
+        let (api, server) = crate::api::tests::test_api();
+        let (asked, titles) = mpsc::channel();
+        let full = Arc::new(AtomicU64::new(1));
+        let quota = full.clone();
+        std::thread::spawn(move || funkbild(server, asked, quota));
+        let app = rune::App::new(rune::AppSpec::new(
+            "Test",
+            (1., 1.),
+            State::default,
+            crate::ui::view,
+        ));
+        let (tx, rx) = mpsc::channel();
+        let version = Arc::new(AtomicU64::new(0));
+        let worker = Worker {
+            tx,
+            version: version.clone(),
+        };
+        let handle = app.handle();
+        let dir = base.clone();
+        let running = std::thread::spawn(move || run(&handle, rx, version, &dir, Some(api)));
+        let next = || titles.recv_timeout(Duration::from_secs(10)).unwrap();
+        let quiet = || titles.recv_timeout(Duration::from_millis(700)).is_err();
+        // The worker saves before its next step, so wait for the file.
+        let saved = |check: &dyn Fn(&Library) -> bool| {
+            for _ in 0..200 {
+                if Library::load(&base.join("library.json")).is_ok_and(|lib| check(&lib)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("The library never reached the expected state");
+        };
+        let done = |name: &str| {
+            let path = clip(name);
+            saved(&|lib| lib.uploads.get(&path).is_some_and(|r| r.synced.is_some()));
+        };
+        // Pressing play scans right away. A recording has to look the same twice.
+        let scan_twice = || {
+            worker.send(Command::Running(true));
+            std::thread::sleep(Duration::from_millis(150));
+            worker.send(Command::Running(true));
+        };
+
+        // Only what gets recorded after the switch goes up by itself.
+        worker.send(Command::Running(false));
+        worker.send(Command::Toggle(root.clone()));
+        scan_twice();
+        assert!(quiet());
+        std::fs::write(clip("new"), "new recording")?;
+        scan_twice();
+        assert_eq!(next(), "new");
+        done("new");
+        assert!(quiet());
+
+        // An explicit upload goes ahead while sync is paused.
+        worker.send(Command::Running(false));
+        worker.upload(vec![clip("old")]);
+        assert_eq!(next(), "old");
+        done("old");
+        saved(&|lib| lib.requested.is_empty() && lib.skipped.is_empty() && !lib.running);
+
+        // One rejected recording neither repeats nor holds up the others.
+        std::fs::write(clip("small"), "small")?;
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(clip("huge"), "huge recording")?;
+        scan_twice();
+        let mut order = [next(), next()];
+        order.sort();
+        assert_eq!(order, ["huge", "small"]);
+        done("small");
+        assert!(quiet());
+        full.store(0, Ordering::SeqCst);
+        worker.upload(vec![clip("huge")]);
+        assert_eq!(next(), "huge");
+        done("huge");
+
+        // Stop leaves the recording alone, and Upload carries on later.
+        std::fs::write(clip("long"), "0123456789012345678901234567890123456789")?;
+        scan_twice();
+        assert_eq!((next(), next()), ("long".into(), "part".into()));
+        worker.skip(clip("long"), true);
+        saved(&|lib| lib.skipped.contains_key(&clip("long")));
+        while titles.recv_timeout(Duration::from_millis(500)).is_ok() {}
+        scan_twice();
+        assert!(quiet());
+        let sent = Library::load(&base.join("library.json"))?.uploads[&clip("long")].sent;
+        assert!(sent > 0 && sent < 40, "Sent {sent}");
+        worker.upload(vec![clip("long")]);
+        assert_eq!(next(), "long");
+        done("long");
+        drop(worker);
+        running.join().unwrap()
     }
 }

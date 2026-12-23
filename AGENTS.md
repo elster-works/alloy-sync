@@ -14,6 +14,7 @@ Developer and agent guide for `funkbild-sync`, a Rust 2024 desktop app built wit
 - **Scoped device access.** Upload-only sign-in requests exactly `clips:upload_draft`. Only an explicit opt-in to two-way sync may add `clips:read`. Require the exact set for the selected mode at exchange and on device token inspection. Never request publishing or deletion permissions.
 - **Non-destructive files.** Never delete, rename, or modify user recordings. Keep deletions independent in both directions. Restore and Re-upload are explicit actions. Downloads must stay outside recording roots and never overwrite an existing file.
 - **Manual re-upload safety:** While a manual re-upload is in flight, keep the existing deletion marker in `library.json` until completion so a failed manual attempt never becomes an automatic upload ([src/worker.rs](src/worker.rs)).
+- **Existing recordings are opt-in.** Turning a folder on records what's already there as `skipped`, so only new recordings upload on their own. Never clear a skip or add to `requested` without an explicit action ([src/library.rs](src/library.rs)).
 - **Startup outage tolerance:** Keep `restore_pending = true` and retry on network errors (`reqwest::Error`), interrupted response bodies, HTTP 429 and 5xx during session restore. Honor `Retry-After` on 429 ([src/worker.rs](src/worker.rs)).
 
 ## Environment & Build
@@ -50,10 +51,12 @@ Build conventions:
 | [src/ui/bar.rs](src/ui/bar.rs) | Bottom bar with play/pause, sync status and the running transfer, in the window and the tray. |
 | [src/ui/brand.rs](src/ui/brand.rs) | Logo from the synced mark and wordmark token, and the halftone behind sign-in and missing thumbnails. |
 | [src/ui/primitives.rs](src/ui/primitives.rs) | Shared controls and layout helpers. [theme.rs](src/ui/theme.rs) holds the light and dark palettes from Funkbild's `web/src/styles/globals.css` and [icons.rs](src/ui/icons.rs) contains SVG glyphs. |
+| [src/ui/activity.rs](src/ui/activity.rs) | Activity page with tabs, search and row actions, and the failure count in the tray. |
 | [src/ui/clips.rs](src/ui/clips.rs) | Shared clip titles, links, status, thumbnails, and re-upload controls. |
 | [src/ui/downloads.rs](src/ui/downloads.rs) | Two-way consent, destination picker, download folder and paginated Restore actions. |
 | [src/scenes.rs](src/scenes.rs) and [src/ui_tests.rs](src/ui_tests.rs) | Debug scene fixtures and headless `rune::Runtime` interaction tests. |
-| [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, alternating upload and download queues, generation-based cancellation (`AtomicU64`), automatic retries, and manual Re-upload and Restore requests. |
+| [src/worker.rs](src/worker.rs) | Background worker thread owning `library.json` (atomic writes via `NamedTempFile` + `sync_all` + `persist`), exclusive lock file, 10s scan loop, alternating upload and download queues, generation-based cancellation (`AtomicU64`), automatic retries, and manual Upload, Skip, Re-upload and Restore requests. |
+| [src/activity.rs](src/activity.rs) | Activity rows built from the scan, upload history and failures. Holds retry times and explicit requests (`Uploads`), and the `State` methods for filtering, Upload, Skip, Stop and Retry. |
 | [src/library.rs](src/library.rs) | Persistent `Library`, `Rule`, `Record`, `Stamp`, non-overlapping root validation, recursive `Scan::read` (skips dotfiles, symlinks, empty files; matches `.mp4` case-insensitively), and two-observation stability filter (`Scan::ready`). |
 | [src/api.rs](src/api.rs) | Blocking `reqwest` client (redirects disabled), V1 errors and retry delays, account storage, resumable multipart upload with SHA-256 `dedupKey` and preview upload, conditional `ETag` clip reads, game search/resolve, and `#[ignore]` Funkbild integration test harnesses. |
 | [src/api/device.rs](src/api/device.rs) | Origin validation (HTTPS except loopback HTTP, and HTTPS when no scheme is given), public instance discovery, PKCE loopback sign-in, system keyring storage, and device token inspection and revocation through `/auth/token`. |
@@ -68,8 +71,9 @@ Build conventions:
 
 - **Single instance:** GUI startup checks `rune::single_instance("app.funkbild.Sync")`; the worker also acquires an exclusive `fs2` lock on `<data_local_dir>/lock`.
 - **Worker owns durable state:** Only `worker.rs` writes `<data_local_dir>/library.json`. `recent.rs` sends updated metadata cache snapshots back over a channel for the worker to persist.
+- **Failures.** A rejected upload goes to Activity, not to `State::error`. Keep the banner for problems that affect everything, such as an unreachable server. A long upload blocks the worker, so row actions change `State::activity` themselves and the worker confirms them later.
 - **Local paths** (`directories::ProjectDirs::from("", "Funkbild", "Funkbild Sync")`):
-  - `<data_local_dir>/library.json` — roots, paused roots, per-folder rules/game links, optional download folder, completed pairs and upload checkpoints (`uploads`), previously seen IDs displaced by path reuse (`retired`), cached clip metadata. A missing pair stays in history to prevent automatic recreation.
+  - `<data_local_dir>/library.json` — roots, paused roots, per-folder rules/game links, optional download folder, completed pairs and upload checkpoints (`uploads`), previously seen IDs displaced by path reuse (`retired`), recordings kept off Funkbild (`skipped`), explicit uploads still to do (`requested`), cached clip metadata. A missing pair stays in history to prevent automatic recreation.
   - `<data_local_dir>/lock` — exclusive worker lock.
   - `<config_dir>/appearance` — `system`, `light`, or `dark`.
 - **Credentials.** The `Funkbild Sync` keyring service uses `{origin}/{account}` for upload-only and `{origin}/{account}/two-way` for two-way access. Scope changes require the same account. Keep the old credential until the new approval and mode are saved, then revoke the old session.
@@ -120,7 +124,7 @@ python3 scripts/sync-brand.py --update
 
 - **Unit & UI Runtime tests (`cargo test --locked -j 1`):** Covers library scanning/rules, multipart resume & API client behavior, preview frame filtering, file indexing, game ranking, metadata scheduling, and headless `rune::Runtime` pointer/keyboard interaction flows.
 - **Funkbild server integration ([tests/server.sh](tests/server.sh)):** Expects a sibling Funkbild checkout at `../funkbild` (or pass its path as `$1`). Compiles the Rust test binary with `--no-run`, injects [tests/sync_test.go](tests/sync_test.go) and [tests/device_test.go](tests/device_test.go) into Funkbild using `go test -overlay` (leaving Funkbild's tree unmodified), and runs inside Funkbild's Nix dev shell against disposable test databases. That shell is Linux only, so on macOS the script gets Go from nixpkgs and starts a throwaway Postgres. It fails if Funkbild skipped the tests. Executes the `#[ignore]` Rust tests `api::tests::device_fixture` and `api::tests::server_fixture` to verify V1 discovery, PKCE consent in both modes, rejection of partial grants, token revocation, storage reservations, quota changes during finalization, MP4 upload with FFmpeg preview, private unpublished drafts, owner listing and byte-for-byte original downloads on a second device, conditional metadata reads, `404` deletion handling, and explicit re-upload.
-- **Headless render scripts ([tests/render.sh](tests/render.sh)):** Builds the debug binary, defaults `VK_DRIVER_FILES` to `$LAVAPIPE_ICD` on Linux, and renders four scenes at a time. It makes multi-frame strips for scripted interactions (`tests/welcome.json`, `tests/navigation.json`, `tests/folder-controls.json`, `tests/manage.json`, `tests/appearance.json`, `tests/browse.json`). Intermediate frames are rendered explicitly because focus changes can trigger effects absent on frame 0. The script also captures two-way setup, missing copies, download progress, sign-in, paused folders, game search, error banners and account menus at the minimum window size and checks the compact tray.
+- **Headless render scripts ([tests/render.sh](tests/render.sh)):** Builds the debug binary, defaults `VK_DRIVER_FILES` to `$LAVAPIPE_ICD` on Linux, and renders four scenes at a time. It makes multi-frame strips for scripted interactions (`tests/welcome.json`, `tests/navigation.json`, `tests/folder-controls.json`, `tests/manage.json`, `tests/appearance.json`, `tests/activity.json`, `tests/browse.json`). Intermediate frames are rendered explicitly because focus changes can trigger effects absent on frame 0. The script also captures two-way setup, missing copies, download progress, sign-in, paused folders, game search, error banners and account menus at the minimum window size and checks the compact tray.
 
 ## Visual Debugging with Rune Scenes
 
@@ -138,7 +142,8 @@ target/debug/funkbild-sync --scene connect --snap /tmp/connection.png
 To drive the real app from a script, start a debug build with `RUNE_INSPECT_SOCKET=app.sock` and send it JSON-RPC lines such as `{"jsonrpc":"2.0","id":1,"method":"snap","params":{"path":"/tmp/live.png"}}`. Set `HOME` to an empty folder to keep it away from your own library.
 
 Available `--scene` names:
-- Main views: `folders`, `files`, `recent`, `single`, `no-folders`, `removing`, `paused`, `sync-off`
+- Main views: `folders`, `files`, `recent`, `single`, `no-folders`, `removing`, `paused`, `sync-off`, `upload-all`
+- Activity: `activity`, `light-activity`, `activity-failed`, `activity-search`, `no-activity`, `failed-tray`
 - Error states include `error`, `error-tray`, and `sign-in-error`.
 - Two-way sync scenes include `two-way`, `two-way-error`, `manage-two-way`, `reconnect-two-way`, `downloads`, `light-downloads`, `server-only`, `restore`, `downloading`, `downloading-tray`
 - Transfers & search: `upload`, `upload-tray`, `upload-history`, `finished-tray`, `game-search`

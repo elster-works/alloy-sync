@@ -170,7 +170,7 @@ impl Palette {
             (0, 0) => "Add a folder with recordings to upload from it.".into(),
             (0, _) => "Turn on Upload for the folders you want on Funkbild.".into(),
             (on, all) => format!(
-                "{on} of {} upload new recordings as private drafts.",
+                "{on} of {} upload new recordings as private drafts. Open a folder to upload older ones.",
                 counted(all, "folder", "folders")
             ),
         }

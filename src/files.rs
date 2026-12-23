@@ -1,7 +1,7 @@
 //! Local recordings are browsable independently of sync rules. Only the current
 //! page and recent history need server metadata and decoded frames.
 use crate::{
-    Page, State,
+    Page, State, activity,
     library::{Library, Scan, Stamp},
     recent::Remote,
     transfer,
@@ -80,6 +80,7 @@ impl State {
 
     pub fn browse(&mut self, folder: Option<PathBuf>, page: usize) {
         self.folder = folder;
+        self.uploading_all = false;
         self.file_page = page;
         self.track_files();
         self.refresh_page();
@@ -95,6 +96,13 @@ impl State {
             );
         } else if self.page == Page::Recent {
             monitor.open(self.recent.iter().map(|r| r.remote.id.clone()));
+        } else if self.page == Page::Activity {
+            monitor.open(
+                self.visible_activity()
+                    .0
+                    .iter()
+                    .filter_map(|e| Some(e.remote.as_ref()?.id.clone())),
+            );
         } else if self.page == Page::ServerOnly {
             monitor.open(self.visible_originals().iter().map(|r| r.id.to_string()));
         }
@@ -113,6 +121,13 @@ impl State {
                             .is_some_and(|remote| remote.id == item.remote.id)
                 })
             })
+    }
+
+    /// This version of a recording is still on this computer.
+    pub fn has_file(&self, path: &std::path::Path, stamp: Stamp) -> bool {
+        path.parent()
+            .and_then(|dir| self.files.get(dir))
+            .is_some_and(|files| files.iter().any(|f| f.path == path && f.stamp == stamp))
     }
 
     pub fn track_files(&mut self) {
@@ -139,6 +154,22 @@ impl State {
                 ids.push(remote.id.clone());
             }
             wanted.insert(file.path.clone(), file.stamp);
+        }
+        if self.page == Page::Activity && self.folder.is_none() {
+            for entry in self.visible_activity().0 {
+                match &entry.remote {
+                    // Funkbild answers for finished clips. A queued download
+                    // brings its details along once it's here.
+                    Some(remote) if entry.outcome == activity::Outcome::Done => {
+                        if !ids.contains(&remote.id) {
+                            ids.push(remote.id.clone());
+                        }
+                    }
+                    Some(_) => continue,
+                    None => {}
+                }
+                wanted.entry(entry.path.clone()).or_insert(entry.stamp);
+            }
         }
         for item in self.recent.iter().filter(|item| self.has_local_file(item)) {
             wanted.entry(item.path.clone()).or_insert(item.stamp);

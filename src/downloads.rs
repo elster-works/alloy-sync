@@ -28,7 +28,15 @@ pub struct Incoming {
     pub pending: usize,
     limited_until: Option<Instant>,
     retry_list: Option<Instant>,
-    failed: HashMap<String, Instant>,
+    pub failed: HashMap<String, Failure>,
+}
+
+/// A download that didn't work and gets another try on its own.
+pub struct Failure {
+    pub reason: String,
+    /// The connection is to blame, not this clip.
+    pub waiting: bool,
+    at: Instant,
 }
 
 impl Incoming {
@@ -93,7 +101,7 @@ impl Incoming {
             // the pair. If it returns another ID, download on the next scan.
             .filter(|id| !upload_sizes.contains(&self.catalogue.items[id].size))
             .map(|id| id.to_string())
-            .filter(|id| self.failed.get(id).is_none_or(|t| t.elapsed() >= RETRY))
+            .filter(|id| self.failed.get(id).is_none_or(|f| f.at.elapsed() >= RETRY))
             .collect())
     }
 
@@ -117,11 +125,18 @@ impl Incoming {
             if manual {
                 self.error = "That original is unavailable on Funkbild.".into();
             }
+        } else if manual {
+            self.error = format!("Couldn’t download the original. {}", crate::api::reason(e));
         } else {
-            self.error = format!("Couldn’t download the original. {e}");
-            if !manual {
-                self.failed.insert(id.to_owned(), Instant::now());
-            }
+            // Activity lists it, so it needs no banner.
+            self.failed.insert(
+                id.to_owned(),
+                Failure {
+                    reason: crate::api::reason(e),
+                    waiting: e.is::<reqwest::Error>(),
+                    at: Instant::now(),
+                },
+            );
         }
     }
 }
@@ -242,7 +257,7 @@ impl Catalogue {
 
 // One flat, portable filename. Never accept path components, an extension or a
 // Content-Disposition filename from the server. Keep enough space for suffixes.
-fn filename(original: &Original, n: u32) -> String {
+pub fn filename(original: &Original, n: u32) -> String {
     let mut name = String::new();
     for ch in original.clip.title.chars() {
         if name.len() >= 140 {

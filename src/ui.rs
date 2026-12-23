@@ -1,5 +1,6 @@
 //! Main window and compact tray composition.
 mod account;
+mod activity;
 mod bar;
 mod brand;
 mod clips;
@@ -112,10 +113,18 @@ impl Palette {
     fn nav(&self, s: &State, page: Page, id: &str, title: &str) -> El {
         let selected = s.page == page
             || (page == Page::Folders && matches!(s.page, Page::TwoWay | Page::ServerOnly));
+        let failed = if page == Page::Activity {
+            s.failures()
+        } else {
+            0
+        };
         let inset = if self.viewport.0 < 440. { 8. } else { 12. };
         let mut item = row()
             .key(id.to_owned())
-            .label(title)
+            .label(match failed {
+                0 => title.to_owned(),
+                n => format!("{title}, {n} failed"),
+            })
             .role("button")
             .a11y_selected(selected)
             .focusable(true)
@@ -134,6 +143,11 @@ impl Palette {
                 )
                 .group_color(self.fg),
             );
+        if failed > 0 {
+            item = item
+                .gap(6.)
+                .child(txt(failed.to_string(), 13., 600., self.trouble));
+        }
         if selected {
             item = item.child(
                 el().pin(Some(inset), None, Some(inset), Some(0.))
@@ -155,7 +169,17 @@ impl Palette {
         header
             .child(el().w(gap))
             .child(self.nav(s, Page::Folders, "folders", "Folders"))
-            .child(self.nav(s, Page::Recent, "recent", "Recent clips"))
+            .child(self.nav(s, Page::Activity, "activity-page", "Activity"))
+            .child(self.nav(
+                s,
+                Page::Recent,
+                "recent",
+                if self.viewport.0 < 420. {
+                    "Recent"
+                } else {
+                    "Recent clips"
+                },
+            ))
             .child(flex())
             .child(self.account_button(s))
     }
@@ -178,6 +202,8 @@ impl Palette {
             .child(self.recent_list(s));
         if !s.error.is_empty() {
             panel = panel.child(col().px(12.).pb(10.).child(self.notice("error", &s.error)));
+        } else if s.failures() > 0 {
+            panel = panel.child(col().px(12.).pb(10.).child(self.failures(s.failures())));
         }
         if let Some(bar) = self.bar(s, true) {
             panel = panel.child(bar);
@@ -193,6 +219,7 @@ impl Palette {
         } else {
             match s.page {
                 Page::Folders => self.folders(s),
+                Page::Activity => self.activity(s),
                 Page::Recent => self.recent_grid(s),
                 Page::TwoWay => self.two_way(s),
                 Page::ServerOnly => self.server_only(s),
@@ -224,6 +251,8 @@ impl Palette {
         }
         if s.account_open {
             root.child(self.account_panel(s))
+        } else if s.uploading_all {
+            root.child(self.upload_all_panel(s))
         } else if let Some(p) = &s.removing
             && let Some(index) = s.lib.roots.iter().position(|r| r == p)
         {

@@ -1,5 +1,6 @@
 //! Recent clips: a grid of pictures in the window, a short list in the tray.
 use super::clips::{clip_time, clip_url, recent_title};
+use super::icons::{CHECK, LINK};
 use super::primitives::{flex, scroll_list, txt};
 use super::{Palette, name};
 use crate::{State, recent};
@@ -146,8 +147,13 @@ impl Palette {
         if !s.connected {
             return card;
         }
+        let share = entry
+            .url
+            .clone()
+            .filter(|_| s.shareable(id))
+            .map(|url| self.copy_link(s, format!("copy-{i}"), id, url));
         if entry.remote_only && s.lib.downloads.is_some() {
-            card.child(self.restore(s, i, id).self_start())
+            card.child(row().gap(4.).child(self.restore(s, i, id)).children(share))
         } else if entry.local_only {
             card.child(if s.reuploads.contains(id) {
                 let active = s
@@ -159,6 +165,9 @@ impl Palette {
             } else {
                 self.reupload(i, &entry.item.path, id).self_start()
             })
+        } else if let Some(share) = share {
+            // Hang the text button, so its label starts where the title does.
+            card.child(share.self_start().ml(-super::primitives::INSET))
         } else {
             card
         }
@@ -175,6 +184,10 @@ impl Palette {
             let (title, detail) = s.nothing_recent();
             return list.center().child(self.empty(title, detail).px(24.));
         }
+        // Dates stay in one column when only some clips have a link to copy.
+        let links = entries
+            .iter()
+            .any(|e| e.url.is_some() && s.shareable(&e.item.remote.id));
         list.children(entries.into_iter().map(|entry| {
             let picture = self
                 .picture(s, &entry.item.path, Some(entry.item.stamp))
@@ -184,6 +197,17 @@ impl Palette {
                 (None, Some(status)) => (status, self.muted),
                 (None, None) => ("Synced", self.muted),
             };
+            let id = entry.item.remote.id.clone();
+            let share = entry.url.clone().filter(|_| s.shareable(&id)).map(|url| {
+                let (title, glyph) = if s.copied.as_ref() == Some(&id) {
+                    ("Copied", &CHECK)
+                } else {
+                    ("Copy link", &LINK)
+                };
+                self.icon_button(format!("copy-{}", entry.i), title, glyph, move |s, tx| {
+                    s.copy_link(&id, &url, tx)
+                })
+            });
             let frame = match entry.url {
                 Some(url) => self.action(
                     format!("clip-{}", entry.i),
@@ -196,7 +220,7 @@ impl Palette {
                 ),
                 None => row().center_y().px(10.),
             };
-            frame.h(61.).gap(12.).child(picture).child(
+            let frame = frame.h(61.).gap(12.).child(picture).child(
                 col()
                     .grow(1.)
                     .min_w(0.)
@@ -209,7 +233,11 @@ impl Palette {
                             .child(flex())
                             .child(self.small(entry.when)),
                     ),
-            )
+            );
+            row()
+                .center_y()
+                .child(frame.grow(1.).min_w(0.))
+                .children(share.or_else(|| links.then(|| el().w(32.))))
         }))
     }
 }
