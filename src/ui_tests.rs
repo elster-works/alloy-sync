@@ -1029,3 +1029,53 @@ fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
         );
     }
 }
+
+#[test]
+fn row_text_stays_clear_of_the_hover_edge() {
+    type Setup = fn(&mut State);
+    let views: [(Setup, &str); 5] = [
+        (sample, "browse-"),
+        (sample, "game-"),
+        (sample_files, "file-"),
+        (sample_files, "remote-"),
+        (
+            |s| {
+                sample_downloads(s);
+                s.page = Page::ServerOnly;
+            },
+            "original-",
+        ),
+    ];
+    for width in [360., 500., 627., 760., 1440.] {
+        for (setup, prefix) in views {
+            let mut state = State::default();
+            setup(&mut state);
+            // Tall enough that no row is scrolled behind the bar.
+            let mut rt = Runtime::new(state, ui::view, (width, 2400.), Env::default());
+            rt.frame(0.);
+            let elements = rt.elements();
+            let mut checked = 0;
+            for row in elements
+                .iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+            {
+                let [x, y, w, h] = row.rect;
+                for text in elements.iter().filter(|e| e.text.is_some()) {
+                    let [tx, ty, tw, th] = text.rect;
+                    let (cx, cy) = (tx + tw / 2., ty + th / 2.);
+                    if cx < x || cx > x + w || cy < y || cy > y + h {
+                        continue;
+                    }
+                    assert!(
+                        tx >= x + 9.5 && tx + tw <= x + w - 9.5,
+                        "{:?} touches the edge of {:?} at {width}",
+                        text.text,
+                        row.key
+                    );
+                    checked += 1;
+                }
+            }
+            assert!(checked > 0, "No {prefix} rows at {width}");
+        }
+    }
+}
