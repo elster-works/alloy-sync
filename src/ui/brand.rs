@@ -129,6 +129,12 @@ impl Sheet {
 }
 
 impl Palette {
+    pub(super) fn mark(&self, size: f32) -> El {
+        el().role("img")
+            .label("Funkbild Sync")
+            .child(icon(&LOGO, size).color(self.fg))
+    }
+
     pub(super) fn logo(&self, size: f32) -> El {
         let (name, w, h) = &*WORDMARK;
         row()

@@ -23,6 +23,7 @@ use std::{
 use worker::{Command, Worker};
 
 const FULL: (f32, f32) = (950., 640.);
+const MIN: (f32, f32) = (360., 360.);
 const SMALL: (f32, f32) = (374., 370.);
 const ID: &str = "app.funkbild.Sync";
 #[derive(Default, Copy, Clone, PartialEq)]
@@ -322,7 +323,7 @@ fn main() {
     // Navigation and text focus can emit isolated layers before any explicit effect.
     .color_scheme(appearance)
     .prewarm_effects(rune::PrewarmEffects::ISOLATION)
-    .window_options(rune::WindowOptions::default().min_size((760., 500.)));
+    .window_options(rune::WindowOptions::default().min_size(MIN));
     if cfg!(target_os = "macos") && !headless {
         // The header holds the traffic lights, so there's no second bar above it.
         app = app.titlebar(rune::Titlebar::new(ui::HEADER));

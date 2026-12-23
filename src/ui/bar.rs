@@ -4,7 +4,7 @@ use super::account::hostname;
 use super::clips::{amount, clip_title};
 use super::icons::{PAUSE, PLAY};
 use super::primitives::{ButtonStyle, txt};
-use super::{COLUMN, MARGIN, Palette};
+use super::{COLUMN, Palette};
 use crate::{
     Command, State,
     transfer::{Phase, Progress},
@@ -79,9 +79,13 @@ impl Palette {
             .w_full()
             .max_w(COLUMN)
             .h(if compact { 68. } else { 76. })
-            .px(if compact { 16. } else { MARGIN })
+            .px(if compact { 16. } else { self.margin() })
             .center_y()
-            .gap(14.);
+            .gap(if compact || self.viewport.0 < 460. {
+                10.
+            } else {
+                14.
+            });
         if s.connected && s.sign_in.is_none() && s.lib.has_active_folder() {
             line = line.child(self.play_button(s));
         }
@@ -199,7 +203,7 @@ impl Palette {
         } else {
             "upload"
         });
-        if !compact {
+        if !compact && self.viewport.0 >= 540. {
             line = line.child(self.picture(s, &p.path, None).size(80., 45.).radius(4.));
         }
         line = line.child(
@@ -223,7 +227,7 @@ impl Palette {
                 .child(txt(format!("{percent}%"), 14., 600., self.fg));
         if let Some(left) = time_left(p) {
             numbers = numbers.child(txt(
-                if compact {
+                if compact || self.viewport.0 < 500. {
                     left
                 } else {
                     format!("{left} at {:.1} MB/s", p.rate / 1e6)

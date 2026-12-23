@@ -27,10 +27,12 @@ pub(super) struct Palette {
     /// A red that stays readable as text.
     pub(super) trouble: Color,
     pub(super) shadow: Color,
+    /// Current window dimensions in logical points.
+    pub(super) viewport: (f32, f32),
 }
 
 impl Palette {
-    pub(super) fn new(scheme: ColorScheme, system_dark: bool) -> Self {
+    pub(super) fn new(scheme: ColorScheme, system_dark: bool, viewport: (f32, f32)) -> Self {
         let dark = match scheme {
             ColorScheme::System => system_dark,
             ColorScheme::Dark => true,
@@ -55,6 +57,7 @@ impl Palette {
             signal: pick(0xfa4337, 0xd83128),
             trouble: pick(0xfa4337, 0xb5241b),
             shadow: Color::BLACK.alpha(if dark { 0.45 } else { 0.16 }),
+            viewport,
         }
     }
 }
