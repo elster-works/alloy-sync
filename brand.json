@@ -1,26 +1,30 @@
 {
-  "repo": "elster-works/alloy-brand",
-  "ref": "ad0dd128e8b1b2b6a0ad7fe1a1a3ecca0d15f8cf",
+  "repo": "elster-works/funkbild-brand",
+  "ref": "bb86b2229fb460b01627d75dc534504216e9667c",
   "files": {
     "assets/logo.svg": {
       "source": "icons/mark.svg",
-      "sha256": "25df58bfe42ad3ad141152f13bc06dad4448bc221cfbf48dbb5261a9fbdd394f"
+      "sha256": "6dccef5e45746ad5bb6afc184b97258d904068aabb75cf8d8cf83b5f5ccee131"
     },
     "assets/icon.png": {
       "source": "icons/app-icon-512.png",
-      "sha256": "16ca72903e021bcad83c6ae84a21d87fedcc97db84af0b12b1d34d83c2f168f1"
+      "sha256": "90b020d8f29f9a9a01af746587855f7ad985be108433a2061b49d3ebc67040bf"
     },
     "assets/icon.ico": {
       "source": "icons/app-icon.ico",
-      "sha256": "636072092c9f9372493d01e53fd86edf5c95765f08acb35444f2669cacf9c3c7"
+      "sha256": "2d814bab7f5fb0555fdf8fcac86ccb53303450ce8e08ba8bfedd4d0c79f6d3f1"
     },
     "assets/tray-32.png": {
       "source": "icons/app-icon-32.png",
-      "sha256": "005b94b395dc108d484722dc50257f779678d8861825593c3e3e92c8cdb64650"
+      "sha256": "418b427a126f508ae6044918d32f1323b9ce8e1da1201706c442a56d2d8bd98c"
     },
     "assets/tray-64.png": {
       "source": "icons/app-icon-64.png",
-      "sha256": "1ecb2b395648cbd690ea708e219340d4809c6c001100615373d122e7d48c061b"
+      "sha256": "a2bbe62e7935e39d167ef8d5e0e0d1f48e5b7ba463a24ae8f910cfdad3ce9c9c"
+    },
+    "assets/wordmark.json": {
+      "source": "tokens/wordmark.json",
+      "sha256": "e9b377051af13ca650eb8e0b2cc7c3eac79516ad516d160ae367cb52d4d03b5a"
     }
   }
 }

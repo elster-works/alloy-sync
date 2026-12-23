@@ -1,30 +1,32 @@
-use rune::{Color, ColorScheme, oklch};
+//! Funkbild's colors, from `web/src/ui/styles/globals.css` in the server
+//! repository. Controls are ink on paper. Red is for the logo, for a running
+//! transfer, and for trouble.
+use rune::{Color, ColorScheme};
 
-fn gray(l: f32) -> Color {
-    oklch(l, 0.008, 285.)
-}
-
+#[derive(Clone, Copy)]
 pub(super) struct Palette {
+    /// The page.
     pub(super) background: Color,
+    /// Bars and blocks that sit on the page.
     pub(super) surface: Color,
-    pub(super) popup: Color,
+    /// Buttons, menus and dialogs.
+    pub(super) raised: Color,
     pub(super) input: Color,
-    pub(super) button: Color,
     pub(super) border: Color,
     pub(super) strong: Color,
-    pub(super) hover: Color,
     pub(super) fg: Color,
-    pub(super) secondary: Color,
     pub(super) muted: Color,
-    pub(super) accent: Color,
-    pub(super) accent_hover: Color,
-    pub(super) on_accent: Color,
-    pub(super) track: Color,
-    pub(super) paused: Color,
+    pub(super) faint: Color,
+    pub(super) hover: Color,
+    /// Filled controls use the text color, and page color on top of it.
+    pub(super) ink_hover: Color,
+    pub(super) on_ink: Color,
+    pub(super) thumb: Color,
+    /// The logo's red, for shapes.
+    pub(super) signal: Color,
+    /// A red that stays readable as text.
+    pub(super) trouble: Color,
     pub(super) shadow: Color,
-    pub(super) success: Color,
-    pub(super) danger: Color,
-    pub(super) warning: Color,
 }
 
 impl Palette {
@@ -34,28 +36,25 @@ impl Palette {
             ColorScheme::Dark => true,
             ColorScheme::Light => false,
         };
-        let pick = |night, day| if dark { night } else { day };
+        let pick = |night, day| Color::srgb(if dark { night } else { day });
+        let fg = pick(0xf2f0e9, 0x081527);
         Self {
-            background: pick(gray(0.135), oklch(0.99, 0.002, 285.)),
-            surface: pick(gray(0.16), oklch(0.975, 0.003, 285.)),
-            popup: pick(gray(0.20), Color::WHITE),
-            input: pick(gray(0.20), gray(0.96)),
-            button: pick(gray(0.25), gray(0.93)),
-            border: pick(gray(0.27), gray(0.90)),
-            strong: pick(gray(0.32), gray(0.84)),
-            hover: pick(gray(0.29), gray(0.90)),
-            fg: pick(gray(0.96), gray(0.20)),
-            secondary: pick(gray(0.81), gray(0.4)),
-            muted: pick(gray(0.74), gray(0.49)),
-            accent: pick(oklch(0.76, 0.13, 293.), oklch(0.5, 0.17, 290.)),
-            accent_hover: pick(oklch(0.82, 0.11, 293.), oklch(0.44, 0.16, 290.)),
-            on_accent: pick(gray(0.14), Color::WHITE),
-            track: pick(gray(0.36), gray(0.7)),
-            paused: pick(gray(0.62), gray(0.55)),
-            shadow: pick(gray(0.).alpha(0.42), gray(0.).alpha(0.14)),
-            success: pick(oklch(0.8, 0.14, 155.), oklch(0.56, 0.15, 155.)),
-            danger: pick(oklch(0.76, 0.15, 24.), oklch(0.48, 0.18, 24.)),
-            warning: pick(oklch(0.82, 0.11, 50.), oklch(0.48, 0.13, 50.)),
+            background: pick(0x101115, 0xedeae2),
+            surface: pick(0x18191d, 0xe8e5de),
+            raised: pick(0x202125, 0xe3e1da),
+            input: pick(0x2a2b2e, 0xdcdbd5),
+            border: pick(0x323336, 0xcfcfcb),
+            strong: pick(0x434345, 0xbcbdbb),
+            fg,
+            muted: pick(0xbab9b5, 0x394452),
+            faint: pick(0x8e8d8c, 0x4c5562),
+            hover: fg.alpha(0.07),
+            ink_hover: pick(0xceccc7, 0x222e3e),
+            on_ink: pick(0x101115, 0xedeae2),
+            thumb: pick(0xbab9b5, 0x4c5562),
+            signal: pick(0xfa4337, 0xd83128),
+            trouble: pick(0xfa4337, 0xb5241b),
+            shadow: Color::BLACK.alpha(if dark { 0.45 } else { 0.16 }),
         }
     }
 }

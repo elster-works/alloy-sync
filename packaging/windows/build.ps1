@@ -11,7 +11,7 @@ if ((rustc -vV) -notcontains "host: $target") { throw 'Use x64 MSVC Rust' }
 $env:CARGO_TARGET_DIR = "$PWD\target"
 $stage = New-Item -ItemType Directory -Force target/windows
 
-# Match Alloy Desktop's verified FFmpeg essentials build.
+# Match Funkbild Desktop's verified FFmpeg essentials build.
 $ffmpeg = '8.1.2'
 $build = "ffmpeg-$ffmpeg-essentials_build"
 $archive = "$build.zip"
@@ -39,11 +39,11 @@ if (!$rc) { throw 'Install the Windows SDK resource compiler' }
 (Get-Content -Raw "$PSScriptRoot\app.rc").Replace('APP_VERSION_NUM', ($version.Replace('.', ',') + ',0')).Replace('APP_VERSION', "`"$version`"") |
     Set-Content "$stage\app.rc" -Encoding ascii
 & $rc.FullName /nologo /fo "$stage\app.res" "$stage\app.rc"
-cargo rustc --target $target --release --locked -j 1 --bin alloy-sync -- -C "link-arg=$stage\app.res"
-$exe = Get-Item "target/$target/release/alloy-sync.exe"
+cargo rustc --target $target --release --locked -j 1 --bin funkbild-sync -- -C "link-arg=$stage\app.res"
+$exe = Get-Item "target/$target/release/funkbild-sync.exe"
 if ($exe.VersionInfo.ProductVersion -ne $version) { throw 'Missing app version resource' }
 
 Copy-Item $exe.FullName $stage -Force
 $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 & $nsis /WX "/DVERSION=$version" "$PSScriptRoot\installer.nsi"
-Get-FileHash "target/Alloy-Sync-$version-x64-setup.exe"
+Get-FileHash "target/Funkbild-Sync-$version-x64-setup.exe"

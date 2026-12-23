@@ -8,17 +8,17 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/zekurio/alloy/server/internal/api/adminapi"
-	"github.com/zekurio/alloy/server/internal/httpx"
-	"github.com/zekurio/alloy/server/internal/ml"
-	"github.com/zekurio/alloy/server/internal/testutil"
+	"github.com/elster-works/funkbild/server/internal/api/adminapi"
+	"github.com/elster-works/funkbild/server/internal/httpx"
+	"github.com/elster-works/funkbild/server/internal/ml"
+	"github.com/elster-works/funkbild/server/internal/testutil"
 )
 
 func TestRuneSync(t *testing.T) {
 	f := newFixture(t)
 	user := f.user(testutil.UserOptions{})
 	cookie := testutil.SessionCookie(t, f.Pool, user.ID)
-	// Use Alloy's real discovery and sign-in config with the test server's
+	// Use Funkbild's real discovery and sign-in config with the test server's
 	// public origin, then let authapi handle the device flow.
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
@@ -29,7 +29,7 @@ func TestRuneSync(t *testing.T) {
 		PublicAuthConfig: f.identity.PublicAuthConfig, Classifier: ml.NewClient(ml.Options{}),
 		WithAdminAccess: f.identity.WithAdminAccess, Lockout: f.identity.LockoutCheck,
 	}.Register(public)
-	mux.Handle("GET /.well-known/alloy", public)
+	mux.Handle("GET /.well-known/funkbild", public)
 	mux.Handle("GET /api/v1/instance/auth", public)
 	var exchanged atomic.Bool
 	mux.HandleFunc("POST /api/v1/auth/device/token", func(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,7 @@ func TestRuneSync(t *testing.T) {
 	if !exchanged.Load() {
 		t.Fatal("expected the Rust fixture to exchange a device code")
 	}
-	if f.Count("select count(*) from auth_session where client_kind='device' and device_name='Alloy Sync'") != 0 {
+	if f.Count("select count(*) from auth_session where client_kind='device' and device_name='Funkbild Sync'") != 0 {
 		t.Fatal("expected the device session to be revoked")
 	}
 }

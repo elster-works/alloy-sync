@@ -4,17 +4,44 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --locked -j 1
-export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$LAVAPIPE_ICD}"
+# macOS renders with Metal. Elsewhere default to software Vulkan.
+if [ "$(uname)" != Darwin ]; then
+    export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$LAVAPIPE_ICD}"
+fi
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-target/debug/alloy-sync --script tests/navigation.json --frames 70 --every 5 --strip "$out/navigation.png"
-target/debug/alloy-sync --scene folders --script tests/folder-controls.json --frames 60 --every 5 --strip "$out/controls.png"
-target/debug/alloy-sync --scene folders --size 760x500 --script tests/manage.json --frames 60 --every 5 --strip "$out/manage.png"
-target/debug/alloy-sync --scene light-account --size 760x500 --script tests/appearance.json --frames 30 --every 5 --strip "$out/appearance.png"
-for scene in error sign-in-error paused game-search waiting reconnect reconnect-two-way quota unlimited two-way two-way-error manage-two-way downloads light-downloads restore on-alloy downloading; do
-    target/debug/alloy-sync --scene "$scene" --size 760x500 --snap "$out/$scene.png"
-done
-for scene in reconnect-tray waiting-tray error-tray recent-tray downloading-tray; do
-    target/debug/alloy-sync --scene "$scene" --size 374x392 --snap "$out/$scene.png"
-done
-target/debug/alloy-sync --scene files --size 760x500 --script tests/browse.json --frames 60 --every 5 --strip "$out/files.png"
+
+# Each line is one render. Name the picture first.
+renders() {
+    cat <<'LIST'
+welcome --script tests/welcome.json --frames 60 --every 5 --strip
+navigation --scene folders --script tests/navigation.json --frames 70 --every 5 --strip
+controls --scene folders --script tests/folder-controls.json --frames 60 --every 5 --strip
+manage --scene folders --size 760x500 --script tests/manage.json --frames 60 --every 5 --strip
+appearance --scene light-account --size 760x500 --script tests/appearance.json --frames 30 --every 5 --strip
+browse --scene files --size 760x500 --script tests/browse.json --frames 60 --every 5 --strip
+LIST
+    for scene in connect light-connect sign-in-error waiting no-folders sync-off single paused removing error \
+        recent light-recent game-search reconnect reconnect-two-way quota unlimited two-way two-way-error \
+        manage-two-way downloads light-downloads restore server-only upload downloading; do
+        echo "$scene --scene $scene --size 760x500 --snap"
+    done
+    for scene in tray light-tray recent-tray upload-tray finished-tray reconnect-tray waiting-tray error-tray \
+        downloading-tray; do
+        echo "$scene --scene $scene --size 374x370 --snap"
+    done
+}
+
+render() {
+    name=$1
+    shift
+    if ! target/debug/funkbild-sync "$@" "$out/$name.png" > "$out/$name.log" 2>&1 || [ ! -s "$out/$name.png" ]; then
+        echo "Could not render $name" >&2
+        cat "$out/$name.log" >&2
+        return 1
+    fi
+}
+export -f render
+export out
+renders | xargs -P 4 -L 1 bash -c 'render "$@"' _
+echo "Rendered $(find "$out" -name '*.png' | wc -l | tr -d ' ') pictures"

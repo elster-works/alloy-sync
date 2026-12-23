@@ -1,4 +1,4 @@
-//! Read-only Alloy metadata for recent and browsed clips. The upload worker owns the
+//! Read-only Funkbild metadata for recent and browsed clips. The upload worker owns the
 //! durable library. A separate reader keeps the UI live even during a long PUT.
 use crate::{
     State,
@@ -133,7 +133,7 @@ pub struct Clip {
 }
 
 impl Clip {
-    /// Match Alloy's listing date, which is independent of edits and downloads.
+    /// Match Funkbild's listing date, which is independent of edits and downloads.
     pub fn posted_at(&self) -> Option<OffsetDateTime> {
         self.published_at.or(self.created_at)
     }

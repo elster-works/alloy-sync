@@ -1,4 +1,4 @@
-//! Verify the selected Alloy instance and obtain a scoped device session.
+//! Verify the selected Funkbild instance and obtain a scoped device session.
 use super::{Api, SessionExpired, checked, client, get_json};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -29,7 +29,7 @@ impl SignIn {
 const DRAFT_PERMISSION: &str = "clips:upload_draft";
 const READ_PERMISSION: &str = "clips:read";
 const TOKEN: &str = "/auth/token";
-const DEVICE_NAME: &str = "Alloy Sync";
+const DEVICE_NAME: &str = "Funkbild Sync";
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,14 +64,14 @@ impl Access {
                     && expected.iter().all(|p| granted.iter().any(|g| g == p))
             }),
             match self {
-                Self::Upload => "Reconnect to Alloy to grant draft-only access.",
+                Self::Upload => "Reconnect to Funkbild to grant draft-only access.",
                 Self::TwoWay =>
                     "Approve only read access and private draft uploads for two-way sync.",
             }
         );
         let expiry =
             OffsetDateTime::parse(session["expiresAt"].as_str().unwrap_or_default(), &Rfc3339)
-                .context("Invalid Alloy session expiry")?;
+                .context("Invalid Funkbild session expiry")?;
         ensure!(expiry > OffsetDateTime::now_utc(), SessionExpired);
         Ok(())
     }
@@ -81,7 +81,7 @@ impl Access {
     fn entry(self, origin: &str, account: &str) -> Result<keyring::Entry> {
         let suffix = if self == Self::TwoWay { "/two-way" } else { "" };
         Ok(keyring::Entry::new(
-            "Alloy Sync",
+            "Funkbild Sync",
             &format!("{origin}/{account}{suffix}"),
         )?)
     }
@@ -94,20 +94,28 @@ pub struct Account {
 }
 
 pub(super) fn origin(input: &str) -> Result<String> {
-    let url = Url::parse(input.trim()).context("Enter the full Alloy URL including https://")?;
+    let input = input.trim();
+    ensure!(!input.is_empty(), "Enter your server's address");
+    // People type a host name. Only an explicit http:// asks for anything but HTTPS.
+    let address = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let url = Url::parse(&address).context("That is not a server address")?;
     ensure!(
         url.path() == "/"
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
-        "Enter only the Alloy server address"
+        "Enter only the Funkbild server address"
     );
     ensure!(
         url.scheme() == "https"
             || (url.scheme() == "http"
                 && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
-        "Use HTTPS for remote Alloy servers"
+        "Use HTTPS for remote Funkbild servers"
     );
     Ok(url.origin().ascii_serialization())
 }
@@ -121,34 +129,34 @@ fn discover(client: &Client, server: &str) -> Result<()> {
         // tells us nothing about the saved token, which we haven't sent yet.
         ensure!(
             response.status() != 401,
-            "Cannot access Alloy’s public sign-in settings."
+            "Cannot access Funkbild’s public sign-in settings."
         );
         super::read_json(response)
     };
-    let doc = public(format!("{server}/.well-known/alloy")).map_err(|e| {
+    let doc = public(format!("{server}/.well-known/funkbild")).map_err(|e| {
         if e.is::<super::RateLimited>() {
             e
         } else {
-            e.context("Could not verify this Alloy server. Check the server address.")
+            e.context("Could not verify this Funkbild server. Check the server address.")
         }
     })?;
     validate_instance(&doc, server)?;
     let config = public(format!("{server}/api/v1/instance/auth"))?;
     match config["setupRequired"].as_bool() {
         Some(false) => Ok(()),
-        Some(true) => bail!("Finish setting up Alloy in a browser before connecting."),
-        None => bail!("Unexpected sign-in configuration from Alloy."),
+        Some(true) => bail!("Finish setting up Funkbild in a browser before connecting."),
+        None => bail!("Unexpected sign-in configuration from Funkbild."),
     }
 }
 
 fn validate_instance(doc: &Value, server: &str) -> Result<()> {
     ensure!(
-        doc["product"] == "alloy",
-        "This server is not running Alloy."
+        doc["product"] == "funkbild",
+        "This server is not running Funkbild."
     );
     ensure!(
         doc["apiVersion"] == 1,
-        "This server does not support Alloy API v1."
+        "This server does not support Funkbild API v1."
     );
     let matches_endpoint = |key: &str, expected: &str| {
         doc["endpoints"][key]
@@ -158,7 +166,7 @@ fn validate_instance(doc: &Value, server: &str) -> Result<()> {
     };
     ensure!(
         matches_endpoint("web", server) && matches_endpoint("api", &format!("{server}/api/v1")),
-        "Use the public address configured on the Alloy server."
+        "Use the public address configured on the Funkbild server."
     );
     Ok(())
 }
@@ -212,14 +220,14 @@ impl Api {
         let session = get_json(self.get(TOKEN).timeout(AUTH_TIMEOUT))?;
         ensure!(
             session["kind"] == "device",
-            "Reconnect to Alloy with a device session."
+            "Reconnect to Funkbild with a device session."
         );
         self.access.validate(&session)?;
         let user: Account =
-            serde_json::from_value(session["user"].clone()).context("Invalid Alloy account")?;
+            serde_json::from_value(session["user"].clone()).context("Invalid Funkbild account")?;
         ensure!(
             Uuid::parse_str(&user.id).is_ok() && !user.username.trim().is_empty(),
-            "Invalid Alloy account"
+            "Invalid Funkbild account"
         );
         Ok(user)
     }
@@ -254,7 +262,7 @@ impl Api {
         })?;
         if expected_account.is_some_and(|id| id != account.id) {
             let _ = api.revoke();
-            bail!("Approve with the same Alloy account to keep your sync folders.");
+            bail!("Approve with the same Funkbild account to keep your sync folders.");
         }
         if let Err(e) = access
             .entry(&api.origin, &account.id)
@@ -313,7 +321,7 @@ impl Api {
                 continue;
             };
             let _ = req.respond(tiny_http::Response::from_string(
-                "Return to Alloy Sync to finish signing in.",
+                "Return to Funkbild Sync to finish signing in.",
             ));
             ensure!(!code.is_empty(), "Sign-in declined");
             ensure!(!cancel(), "Sign-in cancelled");
@@ -333,7 +341,7 @@ impl Api {
             let token = result["sessionToken"]
                 .as_str()
                 .filter(|t| valid_secret(t))
-                .context("Invalid Alloy session")?
+                .context("Invalid Funkbild session")?
                 .to_owned();
             let api = Self {
                 client,
@@ -421,23 +429,32 @@ mod tests {
         );
         assert!(callback(&format!("/callback?code={code}&state=y"), "x").is_none());
         assert!(callback(&format!("/callback?code={code}&state=x&state=y"), "x").is_none());
-        assert!(origin("http://alloy.example").is_err());
-        assert!(origin("https://user@alloy.example").is_err());
+        assert!(origin("http://funkbild.example").is_err());
+        assert!(origin("https://user@funkbild.example").is_err());
+        for address in [
+            "https://funkbild.example/",
+            "funkbild.example",
+            " Funkbild.example/ ",
+        ] {
+            assert_eq!(origin(address).unwrap(), "https://funkbild.example");
+        }
         assert_eq!(
-            origin("https://alloy.example/").unwrap(),
-            "https://alloy.example"
+            origin("clips.example.org:8443").unwrap(),
+            "https://clips.example.org:8443"
         );
+        assert!(origin("").is_err() && origin("two words").is_err());
+        assert!(origin("ftp://funkbild.example").is_err());
     }
 
     fn instance(server: &str) -> Value {
-        json!({"product":"alloy", "apiVersion":1, "version":"different-release",
+        json!({"product":"funkbild", "apiVersion":1, "version":"different-release",
             "endpoints":{"web":server, "api":format!("{server}/api/v1")}})
     }
 
     #[test]
     fn discovery_requires_v1_at_the_selected_origin() {
-        let server = "https://alloy.example";
-        let doc = instance("https://ALLOY.example:443");
+        let server = "https://funkbild.example";
+        let doc = instance("https://FUNKBILD.example:443");
         validate_instance(&doc, server).unwrap();
         for (field, value) in [
             ("/product", json!("another product")),
@@ -445,9 +462,9 @@ mod tests {
             ("/endpoints/api", json!("https://other.example/api/v1")),
             (
                 "/endpoints/api",
-                json!("https://alloy.example/api/v1?redirect"),
+                json!("https://funkbild.example/api/v1?redirect"),
             ),
-            ("/endpoints/web", json!("http://alloy.example")),
+            ("/endpoints/web", json!("http://funkbild.example")),
             ("/endpoints/web", Value::Null),
         ] {
             let mut invalid = doc.clone();
@@ -459,7 +476,7 @@ mod tests {
     fn serve_discovery(fixture: &tiny_http::Server, setup: bool) {
         let origin = format!("http://{}", fixture.server_addr());
         for (url, body) in [
-            ("/.well-known/alloy", instance(&origin)),
+            ("/.well-known/funkbild", instance(&origin)),
             ("/api/v1/instance/auth", json!({"setupRequired":setup})),
         ] {
             let req = request(fixture);

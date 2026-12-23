@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest a change to how Alloy Sync works.
+description: Suggest a change to how Funkbild Sync works.
 labels: [enhancement]
 body:
   - type: textarea

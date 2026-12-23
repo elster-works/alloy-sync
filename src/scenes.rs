@@ -1,18 +1,19 @@
 //! Headless render fixtures shared by the debug binary and UI tests.
 use super::*;
-use std::time::SystemTime;
+use files::PAGE_SIZE;
+use std::{path::Path, time::SystemTime};
 
 type Scene = (&'static str, fn(&mut State));
 pub(super) const SCENES: &[Scene] = &[
     ("two-way", |s| {
         sample(s);
         s.page = Page::TwoWay;
-        s.download_target = Some("/home/player/Videos/Alloy".into());
+        s.download_target = Some("/home/player/Videos/Funkbild".into());
     }),
     ("two-way-error", |s| {
         sample(s);
         s.page = Page::TwoWay;
-        s.download_target = Some("/home/player/Videos/Alloy".into());
+        s.download_target = Some("/home/player/Videos/Funkbild".into());
         s.error = "Sign-in declined. Upload-only access is unchanged.".into();
     }),
     ("manage-two-way", |s| {
@@ -28,13 +29,13 @@ pub(super) const SCENES: &[Scene] = &[
         sample_downloads(s);
         s.page = Page::Recent;
     }),
-    ("on-alloy", |s| {
+    ("server-only", |s| {
         sample_downloads(s);
-        s.page = Page::OnAlloy;
+        s.page = Page::ServerOnly;
     }),
     ("downloading", |s| {
         sample_transfer(s, false, false);
-        s.lib.downloads = Some("/home/player/Videos/Alloy".into());
+        s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
         s.pending_downloads = 12;
         s.progress.as_mut().unwrap().phase = transfer::Phase::Downloading(uuid::Uuid::from_u128(3));
     }),
@@ -94,8 +95,11 @@ pub(super) const SCENES: &[Scene] = &[
         s.compact = true;
         s.appearance = ColorScheme::Light;
     }),
+    ("light-recent", |s| {
+        sample_metadata(s, false);
+        s.appearance = ColorScheme::Light;
+    }),
     ("light-connect", |s| {
-        s.account_open = true;
         s.appearance = ColorScheme::Light;
     }),
     ("light-account", |s| {
@@ -109,6 +113,21 @@ pub(super) const SCENES: &[Scene] = &[
         s.lib.running = false;
         s.folders.retain(|dir, _| s.lib.roots.contains(dir));
     }),
+    ("no-folders", |s| {
+        sample(s);
+        s.lib = Library {
+            instance: s.lib.instance.clone(),
+            account: s.lib.account.clone(),
+            signed_in: true,
+            ..Default::default()
+        };
+        s.folders.clear();
+        s.recent.clear();
+    }),
+    ("sync-off", |s| {
+        sample(s);
+        s.lib.running = false;
+    }),
     ("removing", |s| {
         sample(s);
         s.removing = s.lib.roots.first().cloned();
@@ -119,27 +138,26 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("error", |s| {
         sample(s);
-        s.error = "Couldn’t check Alloy for clips. The server took too long to respond.".into();
+        s.error = "Couldn’t check Funkbild for clips. The server took too long to respond.".into();
     }),
     ("error-tray", |s| {
         sample(s);
         s.compact = true;
-        s.error = "Couldn’t check Alloy for clips. The server took too long to respond.".into();
+        s.error = "Couldn’t check Funkbild for clips. The server took too long to respond.".into();
     }),
     ("sign-in-error", |s| {
-        s.account_open = true;
         s.url = TextEdit::new("https://clips.example.org");
-        s.login_error = Some("No Alloy server answered at that address.".into());
+        s.login_error = Some("No Funkbild server answered at that address.".into());
     }),
     ("tray", |s| {
         sample(s);
         s.compact = true
     }),
-    ("connect", |s| s.account_open = true),
+    ("connect", |_| {}),
     ("reconnect", reconnect),
     ("reconnect-two-way", |s| {
         reconnect(s);
-        s.lib.downloads = Some("/home/player/Videos/Alloy".into());
+        s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
         s.account_open = true;
     }),
     ("reconnect-tray", |s| {
@@ -147,13 +165,14 @@ pub(super) const SCENES: &[Scene] = &[
         s.compact = true;
     }),
     ("waiting", |s| {
-        s.account_open = true;
         s.sign_in = Some(api::SignIn::Approving);
         s.url = TextEdit::new("https://clips.example.org");
     }),
     ("waiting-tray", |s| {
         sample(s);
         s.compact = true;
+        s.connected = false;
+        s.url = TextEdit::new("https://clips.example.org");
         s.sign_in = Some(api::SignIn::Approving);
     }),
     ("connected", |s| {
@@ -193,7 +212,7 @@ pub(super) fn sample(s: &mut State) {
     s.connected = true;
     s.lib.signed_in = true;
     s.lib.running = true;
-    s.lib.instance = "https://alloy.example".into();
+    s.lib.instance = "https://funkbild.example".into();
     s.username = "player".into();
     s.storage = recent::Storage::Usage(api::StorageUsage {
         used_bytes: 18 << 30,
@@ -250,8 +269,8 @@ pub(super) fn sample_downloads(s: &mut State) {
     sample_files(s);
     s.folder = None;
     s.page = Page::Folders;
-    s.lib.downloads = Some("/home/player/Videos/Alloy".into());
-    s.on_alloy.push(api::Original {
+    s.lib.downloads = Some("/home/player/Videos/Funkbild".into());
+    s.server_only.push(api::Original {
         id: uuid::Uuid::from_u128(3),
         updated: time::OffsetDateTime::now_utc(),
         size: 540_000_000,
@@ -259,27 +278,36 @@ pub(super) fn sample_downloads(s: &mut State) {
     });
 }
 
+/// Videos to take pictures from, separated like `PATH`.
+fn preview_files() -> Vec<PathBuf> {
+    std::env::var_os("SYNC_PREVIEW_FILE")
+        .map(|files| std::env::split_paths(&files).collect())
+        .unwrap_or_default()
+}
+
+fn show_frame(s: &mut State, video: &Path, path: &Path, stamp: Stamp) {
+    if let Some(frame) = transfer::thumbnail(video) {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(frame);
+        image.wait().expect("Decode recording preview");
+        s.frames.insert(path.to_owned(), (stamp, image));
+    }
+}
+
 fn sample_transfer(s: &mut State, compact: bool, finished: bool) {
     sample(s);
     s.compact = compact;
     s.recent.clear();
-    let path = std::env::var_os("SYNC_PREVIEW_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(
-                "/home/player/Replay/CONTROL Resonant/CONTROL Resonant - 2026-12-15 15-10-44.mp4",
-            )
-        });
+    let path = preview_files().into_iter().next().unwrap_or_else(|| {
+        PathBuf::from(
+            "/home/player/Replay/CONTROL Resonant/CONTROL Resonant - 2026-12-15 15-10-44.mp4",
+        )
+    });
     let stamp = stamp(&path).unwrap_or(Stamp {
         size: 723_309_834,
         modified: SystemTime::now(),
     });
-    if let Some(frame) = transfer::thumbnail(&path) {
-        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-        let image = cache.load(frame);
-        image.wait().expect("Decode recording preview");
-        s.frames.insert(path.clone(), (stamp, image));
-    }
+    show_frame(s, &path, &path, stamp);
     if finished {
         s.recent.push(recent::Recent {
             posted_at: None,
@@ -354,6 +382,14 @@ pub(super) fn sample_metadata(s: &mut State, compact: bool) {
             },
         );
     }
+    let recent: Vec<_> = s
+        .recent
+        .iter()
+        .map(|row| (row.path.clone(), row.stamp))
+        .collect();
+    for (video, (path, stamp)) in preview_files().iter().cycle().zip(recent) {
+        show_frame(s, video, &path, stamp);
+    }
 }
 pub(super) fn sample_files(s: &mut State) {
     sample_metadata(s, false);
@@ -388,14 +424,12 @@ pub(super) fn sample_files(s: &mut State) {
             }),
         });
     }
-    if let Some(file) = std::env::var_os("SYNC_PREVIEW_FILE")
-        && let Some(frame) = transfer::thumbnail(&PathBuf::from(file))
-    {
-        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-        let image = cache.load(frame);
-        image.wait().expect("Decode recording preview");
-        s.frames
-            .insert(rows[0].path.clone(), (rows[0].stamp, image));
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| (row.path.clone(), row.stamp))
+        .collect();
+    for (video, (path, stamp)) in preview_files().iter().cycle().zip(rows).take(PAGE_SIZE) {
+        show_frame(s, video, &path, stamp);
     }
     s.browse(Some(folder), 0);
 }

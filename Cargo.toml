@@ -1,9 +1,9 @@
 [package]
-name = "alloy-sync"
+name = "funkbild-sync"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/elster-works/alloy-sync"
+repository = "https://github.com/elster-works/funkbild-sync"
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["devtools","dbus","cpu-boot","embedded-fonts","jpeg","png","svg","x11","wayland-csd-frame","wayland-csd-title","json","native-file-dialog"] }
@@ -23,6 +23,10 @@ keyring = {version="3",features=["sync-secret-service","crypto-rust","apple-nati
 tempfile = "3"
 fs2 = "0.4"
 rfd = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Without default features Rune has no macOS GPU backend or Edit menu.
+rune = { git = "https://github.com/anomalyco/rune", rev = "3c791263323adfbae011b066441ac582334d3971", default-features = false, features = ["metal-backend","macos-standard-menus"] }
 
 [target.'cfg(windows)'.dependencies]
 # The pinned Rune revision uses PROPVARIANT in its Windows jump list.

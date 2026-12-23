@@ -1,9 +1,14 @@
-use super::icons::{CLIP, DOWN, FOLDER, PAUSE, PLAY, PLUS, RIGHT, TRASH};
-use super::primitives::{ButtonStyle, PAGE_GAP, flex, scroll_list, txt};
-use super::{Palette, name};
+//! Recording folders and the choices made for each of them.
+use super::primitives::{ButtonStyle, INSET, counted, flex, scroll_list, txt};
+use super::{Palette, name, place};
 use crate::{Command, State};
-use rune::{El, TextEdit, Tx, col, el, icon, row};
+use rune::{El, TextEdit, Tx, col, el, row};
 use std::path::Path;
+
+/// Column widths, shared by the labels and the rows under them.
+const COUNT: f32 = 64.;
+const GAME: f32 = 190.;
+const UPLOAD: f32 = 56.;
 
 fn choose(s: &mut State, _: &mut Tx) {
     if let Some(worker) = s.worker.clone() {
@@ -19,36 +24,30 @@ fn choose(s: &mut State, _: &mut Tx) {
 }
 
 impl Palette {
+    /// A folder's name and location, with its actions at the end.
+    pub(super) fn folder_heading(&self, title: &str, path: &Path) -> El {
+        row()
+            .items_center()
+            .gap(8.)
+            .min_h(32.)
+            .child(txt(title, 15., 600., self.fg).min_w(0.).elide_middle())
+            .child(
+                self.small(format!("in {}", place(path)))
+                    .min_w(0.)
+                    .shrink_by(4.)
+                    .elide_middle(),
+            )
+    }
+
+    pub(super) fn column(&self, title: &str) -> El {
+        txt(title, 12., 500., self.faint)
+    }
+
     pub(super) fn folders(&self, s: &State) -> El {
         if s.lib.roots.is_empty() && s.lib.downloads.is_none() {
-            let mut empty = col()
-                .key("empty")
-                .grow(1.)
-                .center()
-                .gap(16.)
-                .child(icon(&FOLDER, 40.).color(self.accent))
-                .child(
-                    self.hint(
-                        "Choose a folder, then turn on uploads to send MP4s as private drafts.",
-                    )
-                    .wrap(),
-                )
-                .child(
-                    self.button(
-                        "choose",
-                        "Choose recording folder",
-                        ButtonStyle::Primary,
-                        &PLUS,
-                        choose,
-                    )
-                    .h(40.),
-                );
-            if s.connected {
-                empty = empty.child(self.setup_downloads());
-            }
-            return empty;
+            return self.no_folders(s);
         }
-        let mut list = scroll_list("tree").gap(PAGE_GAP);
+        let mut list = scroll_list("tree").gap(24.).pb(24.);
         if let Some(dir) = &s.lib.downloads {
             list = list.child(self.download_folder(s, dir).key("downloads-folder"));
         }
@@ -57,103 +56,119 @@ impl Palette {
             let paused = s.lib.paused.contains(root);
             let path = root.clone();
             let remove = root.clone();
-            let (title, symbol) = if paused {
-                ("Resume folder", &PLAY)
-            } else {
-                ("Pause folder", &PAUSE)
-            };
-            let mut title_line = row()
-                .center_y()
-                .gap(8.)
-                .child(txt(name(root), 15., 600., self.fg).min_w(0.).elide_middle());
+            let mut heading = self.folder_heading(&name(root), root.parent().unwrap_or(root));
             if paused {
-                title_line = title_line.child(self.badge("Paused"));
+                heading = heading.child(self.badge("Paused"));
             }
-            let mut group = col()
-                .border(1., self.border)
-                .radius(12.)
-                .fill(self.surface)
+            let (action, title, style) = if paused {
+                ("Resume", "Resume folder", ButtonStyle::Secondary)
+            } else {
+                ("Pause", "Pause folder", ButtonStyle::Quiet)
+            };
+            heading = heading
+                .child(flex())
                 .child(
-                    row()
-                        .center_y()
-                        .min_h(70.)
-                        .pl(16.)
-                        .pr(12.)
-                        .gap(10.)
-                        .child(
-                            el().size(38., 38.)
-                                .center()
-                                .radius(10.)
-                                .fill(self.accent.alpha(0.12))
-                                .child(icon(&FOLDER, 21.).color(self.accent)),
-                        )
-                        .child(
-                            col().grow(1.).min_w(0.).gap(4.).child(title_line).child(
-                                self.hint(root.parent().unwrap_or(root).display().to_string())
-                                    .elide_middle(),
-                            ),
-                        )
-                        .child(
-                            self.action(format!("pause-{index}"), title, move |s, _| {
-                                s.send(Command::Pause(path.clone(), !paused))
-                            })
-                            .child(icon(symbol, 16.).color(if paused {
-                                self.accent
-                            } else {
-                                self.muted
-                            }))
-                            .child(txt(
-                                title,
-                                13.,
-                                500.,
-                                if paused { self.accent } else { self.fg },
-                            )),
-                        )
-                        .child(self.ghost_icon(
-                            format!("remove-{index}"),
-                            "Remove folder from Sync",
-                            &TRASH,
-                            17.,
-                            move |s, _| s.removing = Some(remove.clone()),
-                        )),
+                    self.button(format!("pause-{index}"), action, style, move |s, _| {
+                        s.send(Command::Pause(path.clone(), !paused))
+                    })
+                    .label(title),
+                )
+                .child(
+                    self.button(
+                        format!("remove-{index}"),
+                        "Remove",
+                        ButtonStyle::Quiet,
+                        move |s, _| s.removing = Some(remove.clone()),
+                    )
+                    .label("Remove folder from Sync"),
                 );
+            let labels = row()
+                .h(32.)
+                .px(4.)
+                .gap(8.)
+                .center_y()
+                .child(self.column("Folder").pl(INSET).grow(1.))
+                .child(self.column("Clips").w(COUNT).align(rune::Align::End))
+                .child(self.column("Game").w(GAME).pl(INSET))
+                .child(self.column("Upload").w(UPLOAD).align(rune::Align::Center));
+            let mut rows = vec![labels];
             for (p, n) in s
                 .folders
                 .range(root.clone()..)
                 .take_while(|(p, _)| p.starts_with(root))
             {
-                group = group
-                    .child(self.line())
-                    .child(self.folder_row(s, root, p, *n, i));
+                rows.push(self.folder_row(s, root, p, *n, i));
                 i += 1;
             }
-            list = list.child(group.key(format!("root-{}", root.display())));
+            list = list.child(
+                col()
+                    .key(format!("root-{}", root.display()))
+                    .gap(6.)
+                    .child(heading)
+                    .child(self.block(rows)),
+            );
         }
-        let mut header = row()
-            .center_y()
-            .gap(10.)
-            .child(self.heading(if s.lib.downloads.is_some() {
-                "Sync folders"
-            } else {
-                "Recording folders"
-            }))
-            .child(flex());
         if s.connected && s.lib.downloads.is_none() {
-            header = header.child(self.setup_downloads());
+            list = list.child(self.offer_downloads());
         }
         col()
             .key("library")
             .grow(1.)
             .min_h(0.)
-            .gap(PAGE_GAP)
-            .child(header.child(self.button(
-                "choose",
-                "Add folder",
-                ButtonStyle::Secondary,
-                &PLUS,
-                choose,
-            )))
+            .gap(12.)
+            .child(
+                row()
+                    .center_y()
+                    .gap(12.)
+                    .child(self.hint(self.coverage(s)).min_w(0.).truncate())
+                    .child(flex())
+                    .child(self.button("choose", "Add folder", ButtonStyle::Secondary, choose)),
+            )
             .child(list)
+    }
+
+    /// Says what the Upload switches do, in terms of what they're set to.
+    fn coverage(&self, s: &State) -> String {
+        let dirs = || {
+            s.folders
+                .keys()
+                .filter(|dir| s.lib.roots.iter().any(|r| dir.starts_with(r)))
+        };
+        let on = dirs()
+            .filter(|dir| s.lib.rules.get(*dir).is_some_and(|rule| rule.enabled))
+            .count();
+        match (on, dirs().count()) {
+            (0, 0) => "Add a folder with recordings to upload from it.".into(),
+            (0, _) => "Turn on Upload for the folders you want on Funkbild.".into(),
+            (on, all) => format!(
+                "{on} of {} upload new recordings as private drafts.",
+                counted(all, "folder", "folders")
+            ),
+        }
+    }
+
+    fn no_folders(&self, s: &State) -> El {
+        let mut choices = row().gap(8.).child(self.button(
+            "choose",
+            "Choose recording folder",
+            ButtonStyle::Primary,
+            choose,
+        ));
+        if s.connected {
+            choices = choices.child(self.button(
+                "two-way",
+                "Only download clips",
+                ButtonStyle::Secondary,
+                |s, _| s.navigate(crate::Page::TwoWay),
+            ));
+        }
+        col().key("empty").grow(1.).center().gap(20.).child(
+            self.empty(
+                "Where do your recordings go?",
+                "Choose the folder your recorder saves to. Nothing uploads until you turn on Upload for a folder inside it.",
+            )
+            .grow(0.),
+        ).child(choices)
     }
 
     fn folder_row(&self, s: &State, root: &Path, p: &Path, n: usize, i: usize) -> El {
@@ -161,80 +176,74 @@ impl Palette {
         let depth = p.strip_prefix(root).unwrap().components().count();
         let rule = s.lib.rules.get(p).cloned().unwrap_or_default();
         let on = rule.enabled;
-        let color = if on && !paused {
-            self.accent
+        // Folders that upload read darker than the ones that don't.
+        let ink = if on && !paused { self.fg } else { self.muted };
+        let title = if depth == 0 {
+            format!("Directly in {}", name(root))
         } else {
-            self.muted
+            name(p)
         };
         let path = p.to_owned();
-        let game = rule
-            .game
-            .map(|g| g.name)
-            .unwrap_or_else(|| "Link game".into());
+        let folder = self
+            .action(
+                format!("browse-{i}"),
+                &format!("Browse {}", name(p)),
+                move |s, _| s.browse(Some(path.clone()), 0),
+            )
+            .grow(1.)
+            .min_w(0.)
+            .h(36.)
+            .pl(INSET + (depth.saturating_sub(1).min(5) * 16) as f32)
+            .pr(0.)
+            .child(
+                txt(title, 13., 500., ink)
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate_middle(),
+            )
+            .child(
+                txt(n.to_string(), 13., 400., self.muted)
+                    .w(COUNT)
+                    .align(rune::Align::End),
+            );
+        let path = p.to_owned();
+        let (game, color) = match rule.game {
+            Some(game) => (game.name, ink),
+            None => ("Choose game".into(), self.faint),
+        };
         let pick = self
-            .action(format!("game-{i}"), &game, move |s, _| {
-                s.picker = Some(path.clone());
-                s.games.reset();
-                s.query = TextEdit::new(name(&path));
-            })
-            .w(170.)
-            .px(8.)
-            .child(txt(game, 13., 500., color).grow(1.).min_w(0.).single_line())
-            .child(icon(&DOWN, 14.).color(self.muted));
+            .action(
+                format!("game-{i}"),
+                &format!("Game: {game}"),
+                move |s, _| {
+                    s.picker = Some(path.clone());
+                    s.games.reset();
+                    s.query = TextEdit::new(name(&path));
+                },
+            )
+            .w(GAME)
+            .h(36.)
+            .child(txt(game, 13., 500., color).grow(1.).min_w(0.).truncate());
         let path = p.to_owned();
         let toggle = self.switch(
             format!("toggle-{i}"),
-            format!("Sync {}", name(p)),
+            format!("Upload from {}", name(p)),
             on,
             paused,
             move |s| s.send(Command::Toggle(path.clone())),
         );
-        let count = format!("{n} {}", if n == 1 { "clip" } else { "clips" });
-        let path = p.to_owned();
-        let mut folder = self
-            .action(
-                format!("browse-{i}"),
-                &format!("Browse {}", name(p)),
-                move |s, _| {
-                    s.browse(Some(path.clone()), 0);
-                },
-            )
-            .grow(1.)
-            .min_w(0.)
+        row()
+            .h(44.)
+            .px(4.)
+            .gap(8.)
             .center_y()
-            .gap(10.)
-            .pl(12. + (depth.saturating_sub(1).min(5) * 16) as f32)
-            .child(icon(if depth == 0 { &CLIP } else { &FOLDER }, 17.).color(color));
-        if depth == 0 {
-            folder = folder.child(
-                self.label(format!("{count} in this folder"))
-                    .min_w(0.)
-                    .single_line(),
-            );
-        } else {
-            folder = folder
-                .child(
-                    self.label(name(p))
-                        .min_w(0.)
-                        .shrink_by(1.)
-                        .truncate_middle(),
-                )
-                .child(self.hint(count));
-        }
-        folder = folder.child(icon(&RIGHT, 14.).color(self.muted));
-        let entry = row()
-            .min_h(50.)
-            .pl(6.)
-            .pr(18.)
-            .gap(18.)
-            .center_y()
-            .child(folder);
-        entry.child(pick).child(toggle)
+            .child(folder)
+            .child(pick)
+            .child(el().w(UPLOAD).center().child(toggle))
     }
 
     pub(super) fn remove_panel(&self, path: &Path, index: usize) -> El {
         let root = path.to_owned();
-        let red = self.danger;
         self.dialog("remove-panel", "Remove folder from Sync")
             .anchored_fit(
                 format!("remove-{index}"),
@@ -245,7 +254,7 @@ impl Palette {
             .modal(true, |s: &mut State| s.removing = None)
             .w(322.)
             .padding(16.)
-            .gap(10.)
+            .gap(6.)
             .child(
                 txt(
                     format!("Remove {} from Sync?", name(path)),
@@ -255,23 +264,28 @@ impl Palette {
                 )
                 .elide_middle(),
             )
-            .child(self.hint("Local files and uploaded clips will stay in place."))
+            .child(
+                self.prose(
+                    "Your recordings stay in the folder and uploaded clips stay on Funkbild.",
+                ),
+            )
             .child(
                 row()
-                    .gap(6.)
-                    .child(flex())
-                    .child(
-                        self.action("keep", "Cancel", |s, _| s.removing = None)
-                            .child(self.label("Cancel")),
-                    )
-                    .child(
-                        self.action("confirm-remove", "Remove", move |s, _| {
+                    .mt(10.)
+                    .gap(8.)
+                    .justify_end()
+                    .child(self.button("keep", "Cancel", ButtonStyle::Quiet, |s, _| {
+                        s.removing = None
+                    }))
+                    .child(self.button(
+                        "confirm-remove",
+                        "Remove",
+                        ButtonStyle::Danger,
+                        move |s, _| {
                             s.removing = None;
                             s.send(Command::Remove(root.clone()));
-                        })
-                        .fill(red.alpha(0.14))
-                        .child(txt("Remove", 13., 600., red)),
-                    ),
+                        },
+                    )),
             )
     }
 }

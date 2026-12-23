@@ -1,4 +1,4 @@
-//! Alloy V1 requests shared by the worker and background readers.
+//! Funkbild V1 requests shared by the worker and background readers.
 mod device;
 mod download;
 pub use device::{Access, SignIn};
@@ -49,7 +49,7 @@ fn client() -> Result<Client> {
 pub struct SessionExpired;
 impl std::fmt::Display for SessionExpired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Alloy couldn’t verify this sign-in. Please try again.")
+        f.write_str("Funkbild couldn’t verify this sign-in. Please try again.")
     }
 }
 impl std::error::Error for SessionExpired {}
@@ -61,7 +61,7 @@ impl std::fmt::Display for RateLimited {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Alloy is limiting requests. Try again in {}s.",
+            "Funkbild is limiting requests. Try again in {}s.",
             self.0.as_secs()
         )
     }
@@ -91,7 +91,7 @@ impl std::fmt::Display for Rejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.status.as_u16(), self.code.as_str()) {
             (413, "storage_quota_exceeded") => {
-                f.write_str("Not enough space on Alloy")?;
+                f.write_str("Not enough space on Funkbild")?;
                 if let (Some(used), Some(quota)) = (
                     self.details["usedBytes"].as_u64(),
                     self.details["quotaBytes"].as_u64(),
@@ -106,14 +106,14 @@ impl std::fmt::Display for Rejection {
                 f.write_str(". Free up space or contact an admin.")
             }
             (413, _) => f.write_str("The upload exceeds the server's request size limit."),
-            (403, _) => f.write_str("Access denied. Check your Alloy account permissions."),
+            (403, _) => f.write_str("Access denied. Check your Funkbild account permissions."),
             (409, "dedup_key_conflict") => {
-                f.write_str("Alloy has a different recording with the same upload key.")
+                f.write_str("Funkbild has a different recording with the same upload key.")
             }
             (409, "account_deletion_in_progress") => {
-                f.write_str("This Alloy account is being deleted.")
+                f.write_str("This Funkbild account is being deleted.")
             }
-            _ => write!(f, "Alloy returned {}", self.status),
+            _ => write!(f, "Funkbild returned {}", self.status),
         }
     }
 }
@@ -140,11 +140,11 @@ fn checked(r: Response) -> Result<Response> {
         }
         507 => {
             r.error_for_status_ref()
-                .context("The Alloy server is out of disk space.")?;
+                .context("The Funkbild server is out of disk space.")?;
         }
         500..=599 => {
             r.error_for_status_ref()
-                .context("Alloy is temporarily unavailable.")?;
+                .context("Funkbild is temporarily unavailable.")?;
         }
         _ => {}
     }
@@ -165,9 +165,9 @@ fn read_json(response: Response) -> Result<Value> {
     checked(response)?
         .take(LIMIT as u64 + 1)
         .read_to_end(&mut body)
-        .context("Connection to Alloy interrupted")?;
-    ensure!(body.len() <= LIMIT, "Response from Alloy is too large");
-    serde_json::from_slice(&body).context("Unexpected response from Alloy")
+        .context("Connection to Funkbild interrupted")?;
+    ensure!(body.len() <= LIMIT, "Response from Funkbild is too large");
+    serde_json::from_slice(&body).context("Unexpected response from Funkbild")
 }
 pub fn transient(e: &anyhow::Error) -> bool {
     // Blocking reqwest exposes a connection dropped mid-body as an I/O error.
@@ -226,7 +226,7 @@ impl Api {
         // A cached 404 may be stale. Require a live 404 before creating a new draft.
         ensure!(
             matches!(self.clip(id, None)?, crate::recent::Response::Missing),
-            "This clip is still on Alloy"
+            "This clip is still on Funkbild"
         );
         let mut next = Record::fresh(stamp);
         next.dedup_key.clone_from(&previous.dedup_key);
@@ -401,7 +401,7 @@ impl Api {
                 return self.finalize(record);
             }
             Some("pending") => {}
-            _ => bail!("Unexpected Alloy upload status"),
+            _ => bail!("Unexpected Funkbild upload status"),
         }
         record.chunk = ticket["chunkSizeBytes"]
             .as_u64()
@@ -468,7 +468,7 @@ impl Api {
     }
 }
 fn upload_title(path: &Path) -> String {
-    // Alloy measures the title in UTF-16 code units, including emoji.
+    // Funkbild measures the title in UTF-16 code units, including emoji.
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let stem = stem.trim();
     if stem.is_empty() {
@@ -518,7 +518,7 @@ mod tests {
         server
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
-            .expect("missing Alloy request")
+            .expect("missing Funkbild request")
     }
 
     #[test]
@@ -544,7 +544,7 @@ mod tests {
                 }
                 let body = json!({
                     "id": if header("If-None-Match").is_some() {Uuid::nil()} else {id}.to_string(),
-                    "title":"Edited on Alloy", "gameRef":{"name":"New game","slug":"new-game"},
+                    "title":"Edited on Funkbild", "gameRef":{"name":"New game","slug":"new-game"},
                     "privacy":"public", "status":"ready"
                 });
                 req.respond(
@@ -560,7 +560,7 @@ mod tests {
             panic!("expected a clip")
         };
         assert_eq!(clip.label(), "Published");
-        assert_eq!(clip.title, "Edited on Alloy");
+        assert_eq!(clip.title, "Edited on Funkbild");
         assert_eq!(clip.game_name(), Some("New game"));
         assert!(matches!(api.clip(&id, Some(&tag))?, Response::Unchanged));
         assert!(matches!(api.clip(&id, Some(&tag))?, Response::Missing));
@@ -572,8 +572,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run with tests/alloy.sh and the isolated Alloy test server"]
-    fn alloy_fixture() -> Result<()> {
+    #[ignore = "run with tests/server.sh and the isolated Funkbild test server"]
+    fn server_fixture() -> Result<()> {
         let origin = origin(&std::env::var("SYNC_TEST_URL")?)?;
         ensure!(
             origin.starts_with("http://127.0.0.1:"),
@@ -608,7 +608,7 @@ mod tests {
         assert!(matches.warning.is_none());
         assert_eq!(matches.hits.len(), 1);
         assert!(matches!(matches.hits[0].id,GameId::Local(ref id) if id == &game.id));
-        // Simulate exit after complete, before finalize. Alloy now returns a null ticket.
+        // Simulate exit after complete, before finalize. Funkbild now returns a null ticket.
         let mut full_checkpoints = 0;
         let (events, updates) = std::sync::mpsc::channel();
         let interrupted = api.upload(
@@ -733,7 +733,7 @@ mod tests {
         let mut downloaded_scan = crate::Scan::default();
         downloaded_scan.include_downloads(&second)?;
         assert!(downloaded_scan.ready(&downloaded_scan, &second).is_empty());
-        // The isolated fixture simulates an owner deleting the clip in Alloy.
+        // The isolated fixture simulates an owner deleting the clip in Funkbild.
         checked(api.post(&format!("/fixture/remove/{id}")).send()?)?;
         assert!(crate::api::not_found(
             &reader.original(&owner, &id).unwrap_err()
@@ -1078,12 +1078,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run with tests/alloy.sh and a temporary browser session"]
+    #[ignore = "run with tests/server.sh and a temporary browser session"]
     fn device_fixture() -> Result<()> {
         for access in [Access::Upload, Access::TwoWay] {
             approve_device(access, access)?;
         }
-        // The Alloy consent form allows deselecting a requested permission.
+        // The Funkbild consent form allows deselecting a requested permission.
         // Never install a partial grant or leave it active on the server.
         let err = approve_device(Access::TwoWay, Access::Upload).unwrap_err();
         ensure!(
@@ -1117,7 +1117,7 @@ mod tests {
                 );
                 let mut params = confirmation.query_pairs().into_owned().collect::<Vec<_>>();
                 assert!(params.contains(&("scope".into(), access.permissions().join(" "))));
-                assert!(params.contains(&("device_name".into(), "Alloy Sync".into())));
+                assert!(params.contains(&("device_name".into(), "Funkbild Sync".into())));
                 params.push(("userId".into(), account.clone()));
                 params.push(("decision".into(), "approve".into()));
                 for permission in granted.permissions() {
@@ -1129,7 +1129,7 @@ mod tests {
                     .header("Origin", &origin)
                     .header(
                         reqwest::header::COOKIE,
-                        format!("alloy_session={}", std::env::var("SYNC_TEST_COOKIE")?),
+                        format!("funkbild_session={}", std::env::var("SYNC_TEST_COOKIE")?),
                     )
                     .send()?;
                 ensure!(response.status() == 302, "Consent failed");

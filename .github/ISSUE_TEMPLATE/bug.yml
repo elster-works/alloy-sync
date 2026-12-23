@@ -1,11 +1,11 @@
 name: Bug report
-description: Something went wrong in Alloy Sync.
+description: Something went wrong in Funkbild Sync.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Check [existing issues](https://github.com/elster-works/alloy-sync/issues) first. If you found a way to access someone else's clips or expose a token, [report it privately](https://github.com/elster-works/alloy-sync/security/advisories/new).
+        Check [existing issues](https://github.com/elster-works/funkbild-sync/issues) first. If you found a way to access someone else's clips or expose a token, [report it privately](https://github.com/elster-works/funkbild-sync/security/advisories/new).
   - type: textarea
     id: problem
     attributes:
@@ -18,8 +18,8 @@ body:
     attributes:
       label: How can we reproduce it?
       placeholder: |
-        1. Pause auto-sync.
-        2. Open Folders and choose On Alloy only.
+        1. Pause sync.
+        2. Open Folders and choose Only on Funkbild.
         3. Click Restore.
     validations:
       required: true
@@ -27,8 +27,8 @@ body:
     id: environment
     attributes:
       label: System and versions
-      description: Include your OS, the Sync build or commit, and your Alloy server version if known.
-      placeholder: Windows 11, Sync 0.1.0, Alloy 1.0.0-rc.3
+      description: Include your OS, the Sync build or commit, and your Funkbild server version if known.
+      placeholder: Windows 11, Sync 0.1.0, Funkbild main at d1b16c8
     validations:
       required: true
   - type: dropdown

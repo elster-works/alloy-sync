@@ -1,19 +1,17 @@
 use super::Palette;
-use super::icons::{CLIP, UPLOAD};
-use super::primitives::{ButtonStyle, SLOT, txt};
+use super::primitives::ButtonStyle;
 use crate::{Stamp, State, recent};
-use rune::{Color, El, el, icon, row};
+use rune::{El, el};
 use std::path::Path;
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
 
-pub(super) fn clip_time(when: OffsetDateTime, now: OffsetDateTime, compact: bool) -> String {
+pub(super) fn clip_time(when: OffsetDateTime, now: OffsetDateTime) -> String {
     let minutes = (now - when).whole_minutes();
-    let ago = if compact { "" } else { " ago" };
     match minutes {
         ..=0 => "Just now".into(),
-        1..60 => format!("{minutes}m{ago}"),
-        60..1440 => format!("{}h{ago}", minutes / 60),
-        1440..10080 => format!("{}d{ago}", minutes / 1440),
+        1..60 => format!("{minutes}m ago"),
+        60..1440 => format!("{}h ago", minutes / 60),
+        1440..10080 => format!("{}d ago", minutes / 1440),
         _ => {
             // Use the offset on the clip's date, including daylight saving.
             let local = UtcOffset::local_offset_at(when)
@@ -49,7 +47,7 @@ pub(super) fn amount(bytes: u64) -> String {
     match bytes {
         0 => "0 MB".into(),
         1..1_000_000 => format!("{} KB", bytes.div_ceil(1000)),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        1_000_000..1_000_000_000 => format!("{:.0} MB", bytes as f64 / 1e6),
         _ => format!("{:.2} GB", bytes as f64 / 1e9),
     }
 }
@@ -89,41 +87,22 @@ pub(super) fn clip_url(
 }
 
 impl Palette {
-    /// Let the game or failure reason truncate before the status and date.
-    pub(super) fn clip_detail(&self, title: &str, subtitle: &str) -> El {
-        let mut detail = row().min_w(0.).center_y();
-        let marks = ['™', '®', '©'];
-        if !subtitle.is_empty()
-            && !subtitle
-                .trim_end_matches(marks)
-                .eq_ignore_ascii_case(title.trim_end_matches(marks))
-        {
-            detail = detail
-                .child(txt(subtitle, 12., 400., self.muted).min_w(0.).truncate())
-                .child(txt(" · ", 12., 400., self.muted));
+    /// Where a clip stands on Funkbild, or nothing until its details load.
+    pub(super) fn clip_status(meta: Option<&recent::Metadata>) -> Option<&'static str> {
+        let meta = meta?;
+        if meta.unavailable {
+            return Some("No longer on Funkbild");
         }
-        detail
-    }
-
-    pub(super) fn clip_status(&self, meta: Option<&recent::Metadata>) -> (&'static str, Color) {
-        let clip = meta.and_then(|m| m.clip.as_ref());
-        match clip {
-            _ if meta.is_some_and(|m| m.unavailable) => ("Unavailable on Alloy", self.muted),
-            Some(c) if c.status == recent::Status::Failed => (c.label(), self.danger),
-            Some(c) if c.processing() => (c.label(), self.accent),
-            Some(c) => (c.label(), self.muted),
-            None => ("Synced", self.muted),
-        }
+        meta.clip.as_ref().map(recent::Clip::label)
     }
 
     pub(super) fn reupload(&self, i: usize, path: &Path, id: &str) -> El {
         let path = path.to_owned();
         let id = id.to_owned();
         self.button(
-            &format!("reupload-{i}"),
+            format!("reupload-{i}"),
             "Re-upload",
             ButtonStyle::Secondary,
-            &UPLOAD,
             move |s, _| {
                 if s.connected
                     && s.metadata.get(&id).is_some_and(|m| m.unavailable)
@@ -136,29 +115,27 @@ impl Palette {
                 }
             },
         )
-        .w(SLOT)
     }
 
-    pub(super) fn thumbnail(
-        &self,
-        s: &State,
-        path: &Path,
-        expected: Option<Stamp>,
-        compact: bool,
-    ) -> El {
-        let w = if compact { 72. } else { 104. };
-        let frame = el()
-            .size(w, w * 9. / 16.)
-            .radius(6.)
-            .fill(self.accent.alpha(0.1))
-            .center();
+    /// A 16:9 frame. The caller sets its size.
+    pub(super) fn picture(&self, s: &State, path: &Path, expected: Option<Stamp>) -> El {
+        let frame = el().fill(self.raised);
         if let Some((stamp, image)) = s.frames.get(path)
             && expected.is_none_or(|s| s == *stamp)
         {
             frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
         } else {
-            frame.child(icon(&CLIP, 20.).color(self.accent))
+            frame
+                .clip_rounded(6.)
+                .child(self.missing_picture(&path.to_string_lossy()))
         }
+        .radius(6.)
+        // Drawn over the picture, so dark footage keeps an edge on a dark page.
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .radius(6.)
+                .border(1., self.fg.alpha(0.12)),
+        )
     }
 }
 
@@ -166,13 +143,13 @@ impl Palette {
 mod tests {
     use super::*;
     #[test]
-    fn refreshed_title_and_link_follow_alloy_edits() {
+    fn refreshed_title_and_link_follow_server_edits() {
         let path = Path::new("/gaming/Arena - 2026-12-15 15-10-44.mp4");
         let row = recent::Remote {
             id: "clip".into(),
             slug: Some("old".into()),
         };
-        let origin = "https://alloy.example";
+        let origin = "https://funkbild.example";
         let mut meta = recent::Metadata {
             clip: Some(
                 serde_json::from_value(serde_json::json!({
@@ -186,11 +163,11 @@ mod tests {
         assert_eq!(recent_title(path, meta.clip.as_ref()), "Arena");
         assert_eq!(
             clip_url(origin, &row, None).unwrap(),
-            "https://alloy.example/games/old/clips/clip"
+            "https://funkbild.example/games/old/clips/clip"
         );
         assert_eq!(
             clip_url(origin, &row, Some(&meta)).unwrap(),
-            "https://alloy.example/games/new-game/clips/clip"
+            "https://funkbild.example/games/new-game/clips/clip"
         );
         let clip = meta.clip.as_mut().unwrap();
         clip.title = "Last round".into();
@@ -198,7 +175,7 @@ mod tests {
         assert_eq!(recent_title(path, meta.clip.as_ref()), "Last round");
         assert_eq!(
             clip_url(origin, &row, Some(&meta)).unwrap(),
-            "https://alloy.example/games/uncategorised/clips/clip"
+            "https://funkbild.example/games/uncategorised/clips/clip"
         );
         meta.unavailable = true;
         assert!(clip_url(origin, &row, Some(&meta)).is_none());

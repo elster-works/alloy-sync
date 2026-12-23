@@ -75,7 +75,7 @@ impl Incoming {
                         self.retry_list = Some(Instant::now() + RETRY);
                     }
                     if !cancelled() {
-                        self.error = format!("Couldn’t check Alloy for clips. {e}");
+                        self.error = format!("Couldn’t check Funkbild for clips. {e}");
                     }
                     return Ok(VecDeque::new());
                 }
@@ -89,7 +89,7 @@ impl Incoming {
         Ok(pending
             .into_iter()
             // Prioritize local files of the same size, including those waiting
-            // for a second scan. Only Alloy's SHA-256 deduplication can match
+            // for a second scan. Only Funkbild's SHA-256 deduplication can match
             // the pair. If it returns another ID, download on the next scan.
             .filter(|id| !upload_sizes.contains(&self.catalogue.items[id].size))
             .map(|id| id.to_string())
@@ -115,7 +115,7 @@ impl Incoming {
             self.catalogue.forget(id);
             self.transferred(id, manual);
             if manual {
-                self.error = "That original is unavailable on Alloy.".into();
+                self.error = "That original is unavailable on Funkbild.".into();
             }
         } else {
             self.error = format!("Couldn’t download the original. {e}");
@@ -162,7 +162,7 @@ impl Catalogue {
             let Some(next) = page.next else { break };
             ensure!(
                 !next.is_empty() && cursors.insert(next.clone()),
-                "Invalid Alloy clip cursor"
+                "Invalid Funkbild clip cursor"
             );
             cursor = Some(next);
         }
@@ -299,17 +299,17 @@ pub fn save(
     let dir = lib
         .downloads
         .as_ref()
-        .context("Choose an Alloy download folder")?;
+        .context("Choose a Funkbild download folder")?;
     lib.check_downloads(dir)?;
     ensure!(
         fs2::available_space(dir)? >= original.size.saturating_add(100 * 1024 * 1024),
-        "Not enough space in the Alloy download folder"
+        "Not enough space in the Funkbild download folder"
     );
     let mut tmp = tempfile::Builder::new()
-        .prefix(".alloy-")
+        .prefix(".funkbild-")
         .suffix(".part")
         .tempfile_in(dir)
-        .context("Cannot write to the Alloy download folder")?;
+        .context("Cannot write to the Funkbild download folder")?;
     let label = dir.join(filename(original, 1));
     api.download(original, tmp.as_file_mut(), |done, rate| {
         progress(&label, done, rate)

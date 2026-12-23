@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync and verify local brand files against elster-works/alloy-brand without cloning it."""
+"""Sync and verify local brand files against elster-works/funkbild-brand without cloning it."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-USER_AGENT = "alloy-brand-sync/1"
+USER_AGENT = "funkbild-brand-sync/1"
 
 
 class SyncError(RuntimeError):
@@ -230,7 +230,7 @@ def resolve_brand_files(
         and action_ref is not None
         and SHA_RE.match(action_ref)
         and action_ref == ref
-        and config["repo"] == "elster-works/alloy-brand"
+        and config["repo"] == "elster-works/funkbild-brand"
     ):
         return load_source_from_dir(action_dir.resolve(), needed), f"action:{action_ref[:12]}"
     return load_source_from_tarball(config["repo"], ref, needed), f"{config['repo']}@{ref[:12]}"

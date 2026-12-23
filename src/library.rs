@@ -147,7 +147,7 @@ impl Library {
             self.downloads
                 .as_ref()
                 .is_none_or(|dir| !root.starts_with(dir) && !dir.starts_with(root)),
-            "Choose a recording folder separate from Alloy downloads"
+            "Choose a recording folder separate from Funkbild downloads"
         );
         Ok(())
     }
@@ -155,7 +155,7 @@ impl Library {
     pub fn check_downloads(&self, dir: &Path) -> Result<()> {
         ensure!(
             dir.is_absolute() && dir.canonicalize().as_deref().ok() == Some(dir) && dir.is_dir(),
-            "The Alloy download folder is unavailable. Reconnect it or choose another folder."
+            "The Funkbild download folder is unavailable. Reconnect it or choose another folder."
         );
         self.outside_roots(dir).map_err(|_| {
             anyhow::anyhow!("Choose a download folder separate from your recording folders")
@@ -398,7 +398,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let base = tmp.path().canonicalize()?;
         let root = base.join("Recordings");
-        let downloads = base.join("Alloy");
+        let downloads = base.join("Funkbild");
         fs::create_dir_all(root.join("Game"))?;
         fs::create_dir_all(downloads.join("Game"))?;
         let mut lib = Library::default();
@@ -457,7 +457,7 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(&file, b"recording")?;
         let mut lib = Library {
-            instance: "https://alloy.example".into(),
+            instance: "https://funkbild.example".into(),
             account: "original-account".into(),
             signed_in: true,
             running: true,
