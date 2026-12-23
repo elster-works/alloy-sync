@@ -101,10 +101,15 @@ impl Palette {
                 row()
                     .h(32.)
                     .px(4.)
-                    .gap(8.)
+                    .gap(4.)
                     .center_y()
                     .child(self.column("Folder").pl(INSET).grow(1.))
-                    .child(self.column("Clips").w(count_w).align(rune::Align::End))
+                    .child(
+                        self.column("Clips")
+                            .w(count_w + INSET)
+                            .pr(INSET)
+                            .align(rune::Align::End),
+                    )
                     .child(self.column("Game").w(game_w).pl(INSET))
                     .child(self.column("Upload").w(UPLOAD).align(rune::Align::Center))
             };
@@ -263,12 +268,10 @@ impl Palette {
         if stacked {
             let folder = folder
                 .h(28.)
-                .pr(8.)
                 .child(txt(n.to_string(), 12., 400., self.faint));
             let pick = pick
                 .h(26.)
                 .pl(indent)
-                .pr(8.)
                 .child(txt(game, 12., 400., color).grow(1.).min_w(0.).truncate());
             return row()
                 .min_h(60.)
@@ -286,7 +289,7 @@ impl Palette {
                 )
                 .child(el().w(UPLOAD).center().child(toggle));
         }
-        let folder = folder.grow(1.).min_w(0.).h(36.).pr(0.).child(
+        let folder = folder.grow(1.).min_w(0.).h(36.).child(
             txt(n.to_string(), 13., 400., self.muted)
                 .w(count_w)
                 .align(rune::Align::End),
@@ -298,7 +301,7 @@ impl Palette {
         row()
             .h(44.)
             .px(4.)
-            .gap(8.)
+            .gap(4.)
             .center_y()
             .child(folder)
             .child(pick)
