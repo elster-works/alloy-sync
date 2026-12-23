@@ -26,17 +26,18 @@ fn choose(s: &mut State, _: &mut Tx) {
 impl Palette {
     /// A folder's name and location, with its actions at the end.
     pub(super) fn folder_heading(&self, title: &str, path: &Path) -> El {
-        row()
-            .items_center()
-            .gap(8.)
-            .min_h(32.)
-            .child(txt(title, 15., 600., self.fg).min_w(0.).elide_middle())
-            .child(
-                self.small(format!("in {}", place(path)))
-                    .min_w(0.)
-                    .shrink_by(4.)
-                    .elide_middle(),
-            )
+        let name = txt(title, 15., 600., self.fg).min_w(0.).truncate_middle();
+        let location = self
+            .small(format!("in {}", place(path)))
+            .min_w(0.)
+            .shrink_by(4.)
+            .truncate_middle();
+        let heading = row().items_center().gap(8.).min_h(32.);
+        if self.viewport.0 < 560. {
+            heading.child(col().min_w(0.).shrink().gap(2.).child(name).child(location))
+        } else {
+            heading.child(name).child(location)
+        }
     }
 
     pub(super) fn column(&self, title: &str) -> El {
@@ -82,22 +83,38 @@ impl Palette {
                     )
                     .label("Remove folder from Sync"),
                 );
-            let labels = row()
-                .h(32.)
-                .px(4.)
-                .gap(8.)
-                .center_y()
-                .child(self.column("Folder").pl(INSET).grow(1.))
-                .child(self.column("Clips").w(COUNT).align(rune::Align::End))
-                .child(self.column("Game").w(GAME).pl(INSET))
-                .child(self.column("Upload").w(UPLOAD).align(rune::Align::Center));
+            let stacked = self.viewport.0 < 500.;
+            let (count_w, game_w) = if self.viewport.0 < 640. {
+                (48., 140.)
+            } else {
+                (COUNT, GAME)
+            };
+            let labels = if stacked {
+                row()
+                    .h(32.)
+                    .px(4.)
+                    .gap(4.)
+                    .center_y()
+                    .child(self.column("Folder").pl(INSET).grow(1.))
+                    .child(self.column("Upload").w(UPLOAD).align(rune::Align::Center))
+            } else {
+                row()
+                    .h(32.)
+                    .px(4.)
+                    .gap(8.)
+                    .center_y()
+                    .child(self.column("Folder").pl(INSET).grow(1.))
+                    .child(self.column("Clips").w(count_w).align(rune::Align::End))
+                    .child(self.column("Game").w(game_w).pl(INSET))
+                    .child(self.column("Upload").w(UPLOAD).align(rune::Align::Center))
+            };
             let mut rows = vec![labels];
             for (p, n) in s
                 .folders
                 .range(root.clone()..)
                 .take_while(|(p, _)| p.starts_with(root))
             {
-                rows.push(self.folder_row(s, root, p, *n, i));
+                rows.push(self.folder_row(s, root, p, *n, i, stacked, count_w, game_w));
                 i += 1;
             }
             list = list.child(
@@ -111,19 +128,26 @@ impl Palette {
         if s.connected && s.lib.downloads.is_none() {
             list = list.child(self.offer_downloads());
         }
+        let coverage = if self.viewport.0 < 480. {
+            self.hint(self.coverage(s))
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .wrap()
+        } else {
+            self.hint(self.coverage(s)).grow(1.).min_w(0.).truncate()
+        };
         col()
             .key("library")
             .grow(1.)
             .min_h(0.)
             .gap(12.)
-            .child(
-                row()
-                    .center_y()
-                    .gap(12.)
-                    .child(self.hint(self.coverage(s)).min_w(0.).truncate())
-                    .child(flex())
-                    .child(self.button("choose", "Add folder", ButtonStyle::Secondary, choose)),
-            )
+            .child(row().center_y().gap(12.).child(coverage).child(self.button(
+                "choose",
+                "Add folder",
+                ButtonStyle::Secondary,
+                choose,
+            )))
             .child(list)
     }
 
@@ -148,7 +172,12 @@ impl Palette {
     }
 
     fn no_folders(&self, s: &State) -> El {
-        let mut choices = row().gap(8.).child(self.button(
+        let mut choices = if self.viewport.0 < 420. {
+            col().w_full().max_w(240.).gap(8.)
+        } else {
+            row().gap(8.)
+        }
+        .child(self.button(
             "choose",
             "Choose recording folder",
             ButtonStyle::Primary,
@@ -171,7 +200,18 @@ impl Palette {
         ).child(choices)
     }
 
-    fn folder_row(&self, s: &State, root: &Path, p: &Path, n: usize, i: usize) -> El {
+    #[allow(clippy::too_many_arguments)]
+    fn folder_row(
+        &self,
+        s: &State,
+        root: &Path,
+        p: &Path,
+        n: usize,
+        i: usize,
+        stacked: bool,
+        count_w: f32,
+        game_w: f32,
+    ) -> El {
         let paused = s.lib.paused.contains(root);
         let depth = p.strip_prefix(root).unwrap().components().count();
         let rule = s.lib.rules.get(p).cloned().unwrap_or_default();
@@ -183,6 +223,7 @@ impl Palette {
         } else {
             name(p)
         };
+        let indent = INSET + (depth.saturating_sub(1).min(if stacked { 3 } else { 5 }) * 16) as f32;
         let path = p.to_owned();
         let folder = self
             .action(
@@ -190,40 +231,27 @@ impl Palette {
                 &format!("Browse {}", name(p)),
                 move |s, _| s.browse(Some(path.clone()), 0),
             )
-            .grow(1.)
-            .min_w(0.)
-            .h(36.)
-            .pl(INSET + (depth.saturating_sub(1).min(5) * 16) as f32)
-            .pr(0.)
+            .pl(indent)
             .child(
                 txt(title, 13., 500., ink)
                     .grow(1.)
                     .min_w(0.)
                     .truncate_middle(),
-            )
-            .child(
-                txt(n.to_string(), 13., 400., self.muted)
-                    .w(COUNT)
-                    .align(rune::Align::End),
             );
         let path = p.to_owned();
         let (game, color) = match rule.game {
             Some(game) => (game.name, ink),
             None => ("Choose game".into(), self.faint),
         };
-        let pick = self
-            .action(
-                format!("game-{i}"),
-                &format!("Game: {game}"),
-                move |s, _| {
-                    s.picker = Some(path.clone());
-                    s.games.reset();
-                    s.query = TextEdit::new(name(&path));
-                },
-            )
-            .w(GAME)
-            .h(36.)
-            .child(txt(game, 13., 500., color).grow(1.).min_w(0.).truncate());
+        let pick = self.action(
+            format!("game-{i}"),
+            &format!("Game: {game}"),
+            move |s, _| {
+                s.picker = Some(path.clone());
+                s.games.reset();
+                s.query = TextEdit::new(name(&path));
+            },
+        );
         let path = p.to_owned();
         let toggle = self.switch(
             format!("toggle-{i}"),
@@ -232,6 +260,41 @@ impl Palette {
             paused,
             move |s| s.send(Command::Toggle(path.clone())),
         );
+        if stacked {
+            let folder = folder
+                .h(28.)
+                .pr(8.)
+                .child(txt(n.to_string(), 12., 400., self.faint));
+            let pick = pick
+                .h(26.)
+                .pl(indent)
+                .pr(8.)
+                .child(txt(game, 12., 400., color).grow(1.).min_w(0.).truncate());
+            return row()
+                .min_h(60.)
+                .px(4.)
+                .gap(4.)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .py(4.)
+                        .gap(2.)
+                        .child(folder)
+                        .child(pick),
+                )
+                .child(el().w(UPLOAD).center().child(toggle));
+        }
+        let folder = folder.grow(1.).min_w(0.).h(36.).pr(0.).child(
+            txt(n.to_string(), 13., 400., self.muted)
+                .w(count_w)
+                .align(rune::Align::End),
+        );
+        let pick = pick
+            .w(game_w)
+            .h(36.)
+            .child(txt(game, 13., 500., color).grow(1.).min_w(0.).truncate());
         row()
             .h(44.)
             .px(4.)
@@ -252,7 +315,7 @@ impl Palette {
                 6.,
             )
             .modal(true, |s: &mut State| s.removing = None)
-            .w(322.)
+            .w((self.viewport.0 - 24.).clamp(240., 322.))
             .padding(16.)
             .gap(6.)
             .child(
@@ -262,7 +325,7 @@ impl Palette {
                     600.,
                     self.fg,
                 )
-                .elide_middle(),
+                .truncate_middle(),
             )
             .child(
                 self.prose(

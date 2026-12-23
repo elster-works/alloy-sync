@@ -54,6 +54,7 @@ impl Palette {
             .min_h(56.)
             .pl(4. + INSET)
             .pr(12.)
+            .py(10.)
             .gap(16.)
             .center_y()
             .child(
@@ -64,7 +65,7 @@ impl Palette {
                     .child(self.label("Two-way sync"))
                     .child(
                         self.small("Also download your clips from Funkbild to this computer.")
-                            .truncate(),
+                            .wrap(),
                     ),
             )
             .child(
@@ -150,20 +151,27 @@ impl Palette {
         if enabled {
             heading = heading.child(self.badge("On"));
         }
-        let mut destination = row().min_h(56.).pl(14.).pr(12.).gap(16.).center_y().child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(3.)
-                .child(self.label("Download folder"))
-                .child(
-                    self.small(match target {
-                        Some(dir) => place(dir),
-                        None => "Must be outside your recording folders".into(),
-                    })
-                    .elide_middle(),
-                ),
-        );
+        let mut destination = row()
+            .min_h(56.)
+            .pl(14.)
+            .pr(12.)
+            .py(10.)
+            .gap(16.)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(self.label("Download folder"))
+                    .child(
+                        self.small(match target {
+                            Some(dir) => place(dir),
+                            None => "Must be outside your recording folders".into(),
+                        })
+                        .truncate_middle(),
+                    ),
+            );
         if s.connected && s.sign_in.is_none() {
             destination = destination.child(self.button(
                 "choose-downloads",
@@ -213,8 +221,16 @@ impl Palette {
     }
 
     fn two_way_action(&self, s: &State, enabled: bool) -> El {
-        let line = row().center_y().gap(14.);
-        let note = |t: &str| self.small(t).min_w(0.).wrap();
+        let stacked = self.viewport.0 < 500.;
+        let line = if stacked {
+            col().items_start().gap(8.)
+        } else {
+            row().center_y().gap(14.)
+        };
+        let note = |t: &str| {
+            let text = self.small(t).min_w(0.).shrink().wrap();
+            if stacked { text } else { text.grow(1.) }
+        };
         if !s.connected {
             return line.child(self.button(
                 "connect-sync",
@@ -282,7 +298,7 @@ impl Palette {
         let count = s.server_only.len();
         let pages = count.div_ceil(files::PAGE_SIZE);
         let page = s.restore_page.min(pages.saturating_sub(1));
-        let mut header = self.back_heading("Only on Funkbild");
+        let header = self.back_heading("Only on Funkbild");
         if count == 0 {
             let mut empty = col().grow(1.).center().gap(20.).child(
                 self.empty(
@@ -304,23 +320,38 @@ impl Palette {
             }
             return col().grow(1.).min_h(0.).child(header).child(empty);
         }
-        header = header.child(flex());
-        if pages > 1 {
-            header = header.child(self.pager(page, pages, State::show_restore_page));
-        }
+        let header = if pages > 1 {
+            let pager = self.pager(page, pages, State::show_restore_page);
+            if self.viewport.0 < 480. {
+                col()
+                    .gap(8.)
+                    .child(header)
+                    .child(row().justify_end().child(pager))
+            } else {
+                header.child(flex()).child(pager)
+            }
+        } else {
+            header
+        };
+        let show_size = self.viewport.0 >= 660.;
+        let show_posted = self.viewport.0 >= 540.;
+        let slot = if self.viewport.0 < 500. { 92. } else { SLOT };
         let now = time::OffsetDateTime::now_utc();
-        let mut rows = vec![
-            row()
-                .h(32.)
-                .pl(14.)
-                .pr(12.)
-                .gap(16.)
-                .center_y()
-                .child(self.column("Clip").grow(1.))
-                .child(self.column("Posted").w(POSTED))
-                .child(self.column("Size").w(SIZE).align(rune::Align::End))
-                .child(el().w(SLOT)),
-        ];
+        let mut labels = row()
+            .h(32.)
+            .pl(14.)
+            .pr(12.)
+            .gap(16.)
+            .center_y()
+            .child(self.column("Clip").grow(1.));
+        if show_posted {
+            labels = labels.child(self.column("Posted").w(POSTED));
+        }
+        if show_size {
+            labels = labels.child(self.column("Size").w(SIZE).align(rune::Align::End));
+        }
+        labels = labels.child(el().w(slot));
+        let mut rows = vec![labels];
         for (i, source) in s.visible_originals().iter().enumerate() {
             let id = source.id.to_string();
             let meta = s.metadata.get(&id);
@@ -332,11 +363,6 @@ impl Palette {
                 continue;
             };
             let clip = meta.and_then(|m| m.clip.as_ref()).unwrap_or(&source.clip);
-            let posted = clip
-                .posted_at()
-                .or_else(|| source.clip.posted_at())
-                .map(|when| clip_time(when, now))
-                .unwrap_or_default();
             let mut words = col()
                 .grow(1.)
                 .min_w(0.)
@@ -345,7 +371,7 @@ impl Palette {
             if let Some(game) = clip.game_name() {
                 words = words.child(self.small(game).truncate());
             }
-            let entry = self
+            let mut entry = self
                 .action(
                     format!("original-{i}"),
                     &format!("Open {} on Funkbild", clip.title),
@@ -359,13 +385,22 @@ impl Palette {
                 .min_w(0.)
                 .h(48.)
                 .gap(16.)
-                .child(words)
-                .child(txt(posted, 13., 400., self.muted).w(POSTED))
-                .child(
+                .child(words);
+            if show_posted {
+                let posted = clip
+                    .posted_at()
+                    .or_else(|| source.clip.posted_at())
+                    .map(|when| clip_time(when, now))
+                    .unwrap_or_default();
+                entry = entry.child(txt(posted, 13., 400., self.muted).w(POSTED));
+            }
+            if show_size {
+                entry = entry.child(
                     txt(amount(source.size), 13., 400., self.muted)
                         .w(SIZE)
                         .align(rune::Align::End),
                 );
+            }
             rows.push(
                 row()
                     .h(56.)
@@ -374,7 +409,7 @@ impl Palette {
                     .gap(16. - INSET)
                     .center_y()
                     .child(entry)
-                    .child(row().w(SLOT).justify_end().child(self.restore(s, i, &id))),
+                    .child(row().w(slot).justify_end().child(self.restore(s, i, &id))),
             );
         }
         col()

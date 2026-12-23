@@ -26,34 +26,41 @@ const COLUMN: f32 = 1040.;
 const MARGIN: f32 = 28.;
 
 pub fn compact(s: &State, cx: &mut Cx<State>) -> El {
-    let palette = Palette::new(s.appearance, cx.system_dark());
+    let palette = Palette::new(s.appearance, cx.system_dark(), cx.window_size());
     cx.focus_ring(2., 2., palette.fg);
     palette.compact(s)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let palette = Palette::new(s.appearance, cx.system_dark());
+    let palette = Palette::new(s.appearance, cx.system_dark(), cx.window_size());
     cx.focus_ring(2., 2., palette.fg);
     if s.compact {
         return palette.compact(s);
     }
     let chrome = cx.chrome_insets();
-    let column = ((cx.window_size().0 - COLUMN) / 2.).max(0.);
+    let margin = palette.margin();
+    let column = ((palette.viewport.0 - COLUMN) / 2.).max(0.);
     // Clear the traffic lights where they sit on the header.
     let lead = if chrome.height > 0. {
-        (chrome.leading + 12. - column).max(MARGIN)
+        (chrome.leading + 12. - column).max(margin)
     } else {
-        MARGIN
+        margin
     };
+    let first_run = s.first_run();
+    let compact_brand = !first_run && palette.viewport.0 - lead < 460.;
     let header = row()
         .key("toolbar")
         .w_full()
         .max_w(COLUMN)
         .h(HEADER)
         .pl(lead)
-        .pr(MARGIN)
+        .pr(margin)
         .center_y()
-        .child(palette.logo(26.));
+        .child(if compact_brand {
+            palette.mark(26.)
+        } else {
+            palette.logo(26.)
+        });
     let band = |header: El| {
         let band = col().w_full().items_center().child(header);
         if chrome.height > 0. {
@@ -62,10 +69,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             band
         }
     };
-    if s.first_run() {
+    if first_run {
         palette.welcome(s, band(header))
     } else {
-        palette.full(s, band(palette.navigation(s, header)))
+        palette.full(s, band(palette.navigation(s, header, compact_brand)))
     }
 }
 
@@ -98,9 +105,14 @@ impl State {
 }
 
 impl Palette {
+    pub(super) fn margin(&self) -> f32 {
+        if self.viewport.0 < 560. { 16. } else { MARGIN }
+    }
+
     fn nav(&self, s: &State, page: Page, id: &str, title: &str) -> El {
         let selected = s.page == page
             || (page == Page::Folders && matches!(s.page, Page::TwoWay | Page::ServerOnly));
+        let inset = if self.viewport.0 < 440. { 8. } else { 12. };
         let mut item = row()
             .key(id.to_owned())
             .label(title)
@@ -110,7 +122,7 @@ impl Palette {
             .press_on_return()
             .center()
             .h(HEADER)
-            .px(12.)
+            .px(inset)
             .hover_group()
             .on_press(move |s: &mut State| s.navigate(page))
             .child(
@@ -124,7 +136,7 @@ impl Palette {
             );
         if selected {
             item = item.child(
-                el().pin(Some(12.), None, Some(12.), Some(0.))
+                el().pin(Some(inset), None, Some(inset), Some(0.))
                     .h(2.)
                     .fill(self.fg),
             );
@@ -132,9 +144,16 @@ impl Palette {
         item
     }
 
-    fn navigation(&self, s: &State, header: El) -> El {
+    fn navigation(&self, s: &State, header: El, compact_brand: bool) -> El {
+        let gap = if compact_brand {
+            8.
+        } else if self.viewport.0 < 560. {
+            12.
+        } else {
+            20.
+        };
         header
-            .child(el().w(20.))
+            .child(el().w(gap))
             .child(self.nav(s, Page::Folders, "folders", "Folders"))
             .child(self.nav(s, Page::Recent, "recent", "Recent clips"))
             .child(flex())
@@ -185,8 +204,8 @@ impl Palette {
             .min_h(0.)
             .w_full()
             .max_w(COLUMN)
-            .px(MARGIN)
-            .pt(20.)
+            .px(self.margin())
+            .pt(if self.viewport.1 < 440. { 14. } else { 20. })
             .gap(12.)
             .child(body);
         // Two-way setup places the notice next to its approval controls.

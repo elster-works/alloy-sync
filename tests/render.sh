@@ -26,6 +26,9 @@ LIST
         manage-two-way downloads light-downloads restore server-only upload downloading; do
         echo "$scene --scene $scene --size 760x500 --snap"
     done
+    for scene in connect sign-in-error folders files server-only two-way upload; do
+        echo "${scene}-narrow --scene $scene --size 360x360 --snap"
+    done
     for scene in tray light-tray recent-tray upload-tray finished-tray reconnect-tray waiting-tray error-tray \
         downloading-tray; do
         echo "$scene --scene $scene --size 374x370 --snap"

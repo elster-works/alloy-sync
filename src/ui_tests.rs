@@ -880,3 +880,152 @@ fn paused_folders_problems_and_queued_restores_stay_visible() {
     assert!(rt.find("error").is_some());
     assert!(labels(&rt).iter().any(|t| t == "Sync stopped."));
 }
+
+#[test]
+fn welcome_stays_centered_and_inside_small_windows() {
+    for (width, height) in [MIN, (380., 420.), (500., 480.), (627., 687.), (760., 500.)] {
+        let mut rt = Runtime::new(State::default(), ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let elements = rt.elements();
+        let rect = |key| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("Missing {key} at {width}x{height}"))
+                .rect
+        };
+        let [bar_x, bar_y, bar_w, bar_h] = rect("toolbar");
+        let [x, y, w, h] = rect("welcome");
+        let left = x;
+        let right = width - (x + w);
+        assert!(bar_x >= 0. && bar_x + bar_w <= width + 0.5);
+        assert!(
+            left >= 15. && right >= 15. && (left - right).abs() <= 1.5,
+            "Off-center welcome at {width}x{height}: rect={:?}",
+            [x, y, w, h]
+        );
+        assert!(
+            y >= bar_y + bar_h - 0.5,
+            "Welcome overlaps header at {width}x{height}: card y={y}, header bottom={}",
+            bar_y + bar_h
+        );
+        assert!(
+            y + h <= height + 0.5,
+            "Welcome overflows bottom at {width}x{height}: bottom={}",
+            y + h
+        );
+    }
+}
+
+#[test]
+fn narrow_windows_keep_controls_in_bounds_and_non_overlapping() {
+    for (width, height) in [MIN, (500., 480.), (627., 687.)] {
+        // Folders view: header, heading actions, and stacked/compact folder controls.
+        let mut state = State::default();
+        sample(&mut state);
+        let mut rt = Runtime::new(state, ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let bounds = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("Missing {key} at {width}x{height}"))
+                .rect
+        };
+        let [cx, _, cw, _] = bounds(&rt, "connection");
+        let [rx, _, rw, _] = bounds(&rt, "recent");
+        assert!(
+            rx + rw <= cx + 0.5 && cx + cw <= width + 0.5,
+            "Header overflow at {width}x{height}: recent={:?}, connection={:?}",
+            [rx, rw],
+            [cx, cw]
+        );
+        let [px, _, pw, _] = bounds(&rt, "pause-0");
+        let [rmx, _, rmw, _] = bounds(&rt, "remove-0");
+        assert!(
+            px + pw <= rmx + 0.5 && rmx + rmw <= width + 0.5,
+            "Folder heading overflow at {width}x{height}"
+        );
+        let [bx, by, bw, bh] = bounds(&rt, "browse-2");
+        let [gx, gy, gw, _] = bounds(&rt, "game-2");
+        let [tx, _, tw, _] = bounds(&rt, "toggle-2");
+        assert!(
+            bx + bw <= tx + 0.5 && gx + gw <= tx + 0.5 && tx + tw <= width + 0.5,
+            "Folder row overflow at {width}x{height}"
+        );
+        if width < 500. {
+            assert!(
+                gy >= by + bh - 0.5,
+                "Stacked game row overlaps folder row at {width}x{height}"
+            );
+        } else {
+            assert!(
+                bx + bw <= gx + 0.5,
+                "Folder overlaps game column at {width}x{height}"
+            );
+        }
+        scroll_to(&mut rt, "toggle-1");
+        tap(&mut rt, "toggle-1");
+        assert!(
+            !rt.state.lib.rules[&rt.state.lib.roots.first().unwrap().join("Apex Legends")].enabled,
+            "Toggle failed at {width}x{height}"
+        );
+
+        // Recordings view: title, action slot, and header stay inside bounds.
+        let mut files_state = State::default();
+        sample_files(&mut files_state);
+        let mut rt = Runtime::new(files_state, ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let [fx, _, fw, _] = bounds(&rt, "file-0");
+        let [remx, _, remw, _] = bounds(&rt, "remote-0");
+        assert!(
+            fw >= 150. && fx + fw <= remx + 0.5 && remx + remw <= width + 0.5,
+            "Recording row cramped or overflowing at {width}x{height}: file={:?}, remote={:?}",
+            [fx, fw],
+            [remx, remw]
+        );
+        let [ox, _, ow, _] = bounds(&rt, "open-folder");
+        let [nx, _, nw, _] = bounds(&rt, "next");
+        assert!(
+            nx + nw <= ox + 0.5 && ox + ow <= width + 0.5,
+            "Recordings header overflow at {width}x{height}"
+        );
+
+        // Server-only restore list: title stays readable and action stays in bounds.
+        let mut dl_state = State::default();
+        sample_downloads(&mut dl_state);
+        dl_state.page = Page::ServerOnly;
+        let mut rt = Runtime::new(dl_state, ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let [orig_x, _, orig_w, _] = bounds(&rt, "original-0");
+        let [rest_x, _, rest_w, _] = bounds(&rt, "restore-0");
+        assert!(
+            orig_w >= 150. && orig_x + orig_w <= rest_x + 0.5 && rest_x + rest_w <= width + 0.5,
+            "Server-only row cramped or overflowing at {width}x{height}: orig={:?}, restore={:?}",
+            [orig_x, orig_w],
+            [rest_x, rest_w]
+        );
+
+        // Two-way setup: explanatory text stays within the viewport.
+        let mut tw_state = State::default();
+        sample(&mut tw_state);
+        tw_state.page = Page::TwoWay;
+        tw_state.download_target = Some("/home/player/Videos/Funkbild".into());
+        let mut rt = Runtime::new(tw_state, ui::view, (width, height), Env::default());
+        rt.frame(0.);
+        let note = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("Your browser asks you"))
+            })
+            .unwrap();
+        assert!(
+            note.rect[0] + note.rect[2] <= width + 0.5,
+            "Two-way note overflows at {width}x{height}: {:?}",
+            note.rect
+        );
+    }
+}

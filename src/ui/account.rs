@@ -1,7 +1,7 @@
 //! First sign-in, the account menu, and signing in again.
 use super::icons::DOWN;
-use super::primitives::{ButtonStyle, INSET, flex, txt};
-use super::{HEADER, MARGIN, Palette};
+use super::primitives::{ButtonStyle, INSET, flex, scroll_list, txt};
+use super::{HEADER, Palette};
 use crate::{Command, State, api::Access, recent::Storage, transfer::storage_size};
 use rune::{ColorScheme, El, TextEdit, Tx, col, el, icon, row};
 
@@ -30,11 +30,13 @@ fn sign_in(s: &mut State, access: Access) {
 impl Palette {
     /// The whole window before the first sign-in.
     pub(super) fn welcome(&self, s: &State, header: El) -> El {
+        let tight = self.viewport.0 < 420. || self.viewport.1 < 440.;
         let mut card = self
             .dialog("welcome", "Sign in to Funkbild")
-            .w(368.)
-            .padding(24.)
-            .gap(20.)
+            .w_full()
+            .max_w(368.)
+            .padding(if tight { 20. } else { 24. })
+            .gap(if self.viewport.1 < 440. { 16. } else { 20. })
             .fill(self.surface)
             .child(
                 col()
@@ -52,16 +54,31 @@ impl Palette {
         if !s.error.is_empty() {
             card = card.child(self.notice("error", &s.error));
         }
+        let body = if self.viewport.1 < 460. {
+            scroll_list("welcome-body")
+                .w_full()
+                .items_center()
+                .px(self.margin())
+                .py(12.)
+                .child(card)
+        } else {
+            // Center the card in the window, not in what the header leaves.
+            col()
+                .grow(1.)
+                .min_h(0.)
+                .w_full()
+                .center()
+                .px(self.margin())
+                .pb(if self.viewport.1 < 500. { 16. } else { HEADER })
+                .child(card)
+        };
         col()
             .w_full()
             .h_full()
             .fill(self.background)
             .child(self.water())
             .child(header)
-            .child(
-                // Center the card in the window, not in what the header leaves.
-                col().grow(1.).center().px(MARGIN).pb(HEADER).child(card),
-            )
+            .child(body)
     }
 
     fn sign_in_form(&self, s: &State) -> El {
@@ -124,7 +141,7 @@ impl Palette {
                     .grow(1.)
                     .min_w(0.)
                     .child(txt(phase, 14., 600., self.fg))
-                    .child(self.small(hostname(&s.url.text)).elide_middle()),
+                    .child(self.small(hostname(&s.url.text)).truncate_middle()),
             )
             .child(
                 self.button("cancel", "Cancel", ButtonStyle::Secondary, |s, _| {
@@ -177,6 +194,7 @@ impl Palette {
         .controls("account")
         .max_w(240.)
         .min_w(0.)
+        .shrink()
         // The chevron ends where the page does.
         .mr(-INSET)
         .gap(6.)
@@ -185,7 +203,7 @@ impl Palette {
             txt(title, 13., 500., self.muted)
                 .group_color(self.fg)
                 .min_w(0.)
-                .elide_middle(),
+                .truncate_middle(),
         )
         .child(icon(&DOWN, 14.).color(self.faint).group_color(self.fg))
     }
@@ -290,24 +308,26 @@ impl Palette {
     }
 
     pub(super) fn account_panel(&self, s: &State) -> El {
+        let wide = (self.viewport.0 - 24.).clamp(240., 320.);
+        let narrow = (self.viewport.0 - 24.).clamp(240., 280.);
         let panel = self
             .dialog("account", "Funkbild account")
             .modal(true, |s: &mut State| s.account_open = false)
             .anchored_fit("connection", rune::Side::Bottom, rune::Align::End, 14.);
         if s.sign_in.is_some() {
-            return panel.w(320.).padding(14.).child(self.approval(s));
+            return panel.w(wide).padding(14.).child(self.approval(s));
         }
         let appearance = col().padding(10.).child(self.appearance(s));
         if !s.connected {
             return panel
-                .w(320.)
+                .w(wide)
                 .child(col().padding(14.).child(self.sign_in_form(s)))
                 .child(self.line())
                 .child(appearance);
         }
         let url = s.lib.instance.clone();
         panel
-            .w(280.)
+            .w(narrow)
             .child(self.account_details(s))
             .child(self.line())
             .child(
